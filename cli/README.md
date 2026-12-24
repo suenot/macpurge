@@ -78,7 +78,9 @@ macpurge projects delete PATH
 ## Schedule
 
 ```bash
-macpurge schedule enable weekly           # daily, weekly, monthly or a cron expression
+macpurge schedule enable                  # weekly, dev artifacts and package caches; asks first
+macpurge schedule enable daily --tasks dev,packages,docker,logs,browsers,trash
+macpurge schedule enable '30 2 * * 1'     # Mondays at 2:30
 macpurge schedule status
 macpurge schedule run-now
 macpurge schedule disable

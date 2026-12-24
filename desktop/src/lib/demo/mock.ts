@@ -122,13 +122,18 @@ let archived: any[] = [];
 const archivedSources = new Map<string, any>();
 
 let schedule = {
-  enabled: false, cron: '0 3 * * 0', plist_path: `${HOME}/Library/LaunchAgents/com.macpurge.schedule.plist`, plist_exists: false, is_loaded: false,
-  tasks: { clean_dev: true, clean_packages: true, clean_docker: false, clean_system: true, clean_browsers: true, empty_trash: true },
+  enabled: false, cron: 'weekly', plist_path: `${HOME}/Library/LaunchAgents/com.macpurge.scheduled-cleanup.plist`, plist_exists: false, is_loaded: false,
+  tasks: { clean_dev: true, clean_packages: true, clean_docker: false, clean_system: false, clean_browsers: false, empty_trash: false },
   last_run: null as string | null,
 };
 
+const scheduleTaskNames = [
+  ['clean_dev', 'Dev artifacts'], ['clean_packages', 'Package caches'], ['clean_docker', 'Docker'],
+  ['clean_system', 'System logs'], ['clean_browsers', 'Browser caches'], ['empty_trash', 'Trash'],
+];
+
 let config: any = {
-  config_path: `${HOME}/.config/macpurge/config.toml`,
+  config_path: `${HOME}/.macpurge/config.toml`,
   project_dirs: [{ path: '~/projects', expanded: `${HOME}/projects`, exists: true }],
   excluded_dirs: [{ path: '~/Library/Mobile Documents', expanded: `${HOME}/Library/Mobile Documents`, exists: true }],
   scan: { max_depth: 5, include_hidden: false },
@@ -278,7 +283,7 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
     case 'get_schedule_status_cmd': return { ...schedule };
     case 'enable_schedule_cmd': schedule = { ...schedule, enabled: true, cron: a.cron, tasks: a.tasks, plist_exists: true, is_loaded: true }; return null;
     case 'disable_schedule_cmd': schedule = { ...schedule, enabled: false, plist_exists: false, is_loaded: false }; return null;
-    case 'run_schedule_now': { schedule.last_run = new Date().toISOString(); return { result: cleanRes([], 9 * GB), timestamp: schedule.last_run, tasks_run: ['dev', 'packages', 'system'] }; }
+    case 'run_schedule_now': { schedule.last_run = new Date().toISOString(); return { result: cleanRes([], 9 * GB), timestamp: schedule.last_run, tasks_run: scheduleTaskNames.filter(([key]) => a.tasks[key]).map(([, name]) => name) }; }
 
     case 'list_projects_tree': {
       const groups = ['work', 'personal'];

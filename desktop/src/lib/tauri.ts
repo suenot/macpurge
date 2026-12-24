@@ -175,8 +175,8 @@ export async function disableSchedule(): Promise<void> {
   return invoke('disable_schedule_cmd');
 }
 
-export async function runScheduleNow(): Promise<ScheduleRunResult> {
-  return invoke<ScheduleRunResult>('run_schedule_now');
+export async function runScheduleNow(tasks: ScheduleTasks): Promise<ScheduleRunResult> {
+  return invoke<ScheduleRunResult>('run_schedule_now', { tasks });
 }
 
 // Project commands

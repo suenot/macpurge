@@ -1,9 +1,13 @@
 //! Schedule module — macOS LaunchAgent for automated cleanup
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use plist::{Dictionary, Value};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::ops::RangeInclusive;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use crate::clean::CleanResult;
 use crate::config::{self, ScheduleTasks};
@@ -15,6 +19,13 @@ const LAUNCH_AGENT_LABEL: &str = "com.macpurge.scheduled-cleanup";
 /// Nobody watches a scheduled run, so without `cleanup.older_than_days` it still
 /// spares the artifacts of projects touched in the last month.
 const DEFAULT_DEV_AGE_DAYS: u32 = 30;
+
+/// The schedule offered until the user chooses one.
+const DEFAULT_SCHEDULE: &str = "weekly";
+
+/// The five fields of a cron expression: launchd's name and the allowed values.
+const CRON_FIELDS: [(&str, RangeInclusive<i64>); 5] =
+    [("Minute", 0..=59), ("Hour", 0..=23), ("Day", 1..=31), ("Month", 1..=12), ("Weekday", 0..=7)];
 
 /// Status of the scheduled cleanup
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,89 +53,65 @@ pub fn get_launch_agent_path() -> Result<PathBuf> {
     Ok(home.join(format!("Library/LaunchAgents/{}.plist", LAUNCH_AGENT_LABEL)))
 }
 
-/// Generate a LaunchAgent plist from schedule config
-pub fn generate_plist(cron: &str, macpurge_path: &str) -> String {
-    let calendar = cron_to_calendar_interval(cron);
+/// The LaunchAgent that runs `<program> schedule run-now` by the schedule.
+fn generate_plist(cron: &str, program: &Path) -> Result<Vec<u8>> {
+    let log_dir = config::get_config_dir()?;
+    let text = |path: &Path| Value::from(path.to_string_lossy().into_owned());
 
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>{label}</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>{path}</string>
-        <string>schedule</string>
-        <string>run-now</string>
-    </array>
-{calendar}
-    <key>StandardOutPath</key>
-    <string>{log_dir}/schedule-stdout.log</string>
-    <key>StandardErrorPath</key>
-    <string>{log_dir}/schedule-stderr.log</string>
-</dict>
-</plist>"#,
-        label = LAUNCH_AGENT_LABEL,
-        path = macpurge_path,
-        calendar = calendar,
-        log_dir = dirs::home_dir()
-            .unwrap_or_default()
-            .join(".macpurge")
-            .display(),
-    )
+    let mut agent = Dictionary::new();
+    agent.insert("Label".into(), LAUNCH_AGENT_LABEL.into());
+    agent.insert("ProgramArguments".into(), Value::Array(vec![text(program), "schedule".into(), "run-now".into()]));
+    agent.insert("StartCalendarInterval".into(), calendar_interval(cron)?.into());
+    agent.insert("StandardOutPath".into(), text(&log_dir.join("schedule-stdout.log")));
+    agent.insert("StandardErrorPath".into(), text(&log_dir.join("schedule-stderr.log")));
+
+    let mut xml = Vec::new();
+    Value::Dictionary(agent).to_writer_xml(&mut xml)?;
+    Ok(xml)
 }
 
-/// Convert simple cron expression to plist CalendarInterval
-/// Supports: "daily", "weekly", "monthly", or "H M * * *" format
-fn cron_to_calendar_interval(cron: &str) -> String {
-    match cron.to_lowercase().as_str() {
-        "daily" => {
-            "    <key>StartCalendarInterval</key>\n    <dict>\n        <key>Hour</key>\n        <integer>3</integer>\n        <key>Minute</key>\n        <integer>0</integer>\n    </dict>".to_string()
-        }
-        "weekly" => {
-            "    <key>StartCalendarInterval</key>\n    <dict>\n        <key>Weekday</key>\n        <integer>0</integer>\n        <key>Hour</key>\n        <integer>3</integer>\n        <key>Minute</key>\n        <integer>0</integer>\n    </dict>".to_string()
-        }
-        "monthly" => {
-            "    <key>StartCalendarInterval</key>\n    <dict>\n        <key>Day</key>\n        <integer>1</integer>\n        <key>Hour</key>\n        <integer>3</integer>\n        <key>Minute</key>\n        <integer>0</integer>\n    </dict>".to_string()
-        }
-        _ => {
-            // Try to parse "M H * * *" (minute, hour)
-            let parts: Vec<&str> = cron.split_whitespace().collect();
-            if parts.len() >= 2 {
-                let minute: u32 = parts[0].parse().unwrap_or(0);
-                let hour: u32 = parts[1].parse().unwrap_or(3);
-                format!(
-                    "    <key>StartCalendarInterval</key>\n    <dict>\n        <key>Hour</key>\n        <integer>{}</integer>\n        <key>Minute</key>\n        <integer>{}</integer>\n    </dict>",
-                    hour, minute
-                )
-            } else {
-                // Default: daily at 3am
-                "    <key>StartCalendarInterval</key>\n    <dict>\n        <key>Hour</key>\n        <integer>3</integer>\n        <key>Minute</key>\n        <integer>0</integer>\n    </dict>".to_string()
-            }
-        }
+/// When launchd starts the cleanup: "daily", "weekly" or "monthly" at 03:00, or a
+/// cron expression with a number or `*` in each field.
+fn calendar_interval(schedule: &str) -> Result<Dictionary> {
+    let schedule = schedule.trim();
+    let cron = match schedule.to_lowercase().as_str() {
+        "daily" => "0 3 * * *",
+        "weekly" => "0 3 * * 0",
+        "monthly" => "0 3 1 * *",
+        _ => schedule,
+    };
+    let unknown = || {
+        format!(
+            "Unknown schedule '{schedule}'. Use daily, weekly, monthly or a cron expression such as '30 2 * * 1': \
+             minute and hour as numbers, then day, month and weekday as a number or *"
+        )
+    };
+
+    let values: Vec<&str> = cron.split_whitespace().collect();
+    if values.len() != CRON_FIELDS.len() {
+        bail!(unknown());
     }
+    let mut interval = Dictionary::new();
+    for (value, (field, allowed)) in values.into_iter().zip(CRON_FIELDS) {
+        // A cleanup every minute or every hour is a mistake, not a schedule.
+        if value == "*" && !matches!(field, "Minute" | "Hour") {
+            continue;
+        }
+        let number = value.parse().ok().filter(|n| allowed.contains(n)).with_context(unknown)?;
+        interval.insert(field.into(), Value::from(number));
+    }
+    Ok(interval)
 }
 
-/// Enable scheduled cleanup by writing plist and loading it
-pub fn enable_schedule(cron: &str, tasks: &ScheduleTasks) -> Result<()> {
+/// Enable scheduled cleanup, or replace the one that is enabled: launchd will start
+/// `program`, which has to be the command line tool.
+pub fn enable_schedule(cron: &str, tasks: &ScheduleTasks, program: &Path) -> Result<()> {
+    if task_names(tasks).is_empty() {
+        bail!("Choose at least one cleanup task");
+    }
+    let plist = generate_plist(cron, program)?;
     let plist_path = get_launch_agent_path()?;
 
-    // Ensure LaunchAgents directory exists
-    if let Some(parent) = plist_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    // Find macpurge binary path
-    let macpurge_path = std::env::current_exe()
-        .unwrap_or_else(|_| PathBuf::from("/usr/local/bin/macpurge"));
-
-    let plist_content = generate_plist(cron, &macpurge_path.display().to_string());
-    std::fs::write(&plist_path, &plist_content)
-        .with_context(|| format!("Failed to write plist: {}", plist_path.display()))?;
-
-    // Save schedule config
     let mut cfg = config::load_config()?;
     cfg.schedule = Some(config::ScheduleConfig {
         enabled: true,
@@ -133,18 +120,22 @@ pub fn enable_schedule(cron: &str, tasks: &ScheduleTasks) -> Result<()> {
     });
     config::save_config(&cfg)?;
 
-    // Load the LaunchAgent
-    let output = Command::new("launchctl")
-        .args(["load", &plist_path.display().to_string()])
-        .output()
-        .context("Failed to run launchctl load")?;
+    if let Some(parent) = plist_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // launchd keeps the old schedule until the agent is unloaded.
+    unload_agent()?;
+    std::fs::write(&plist_path, plist)
+        .with_context(|| format!("Failed to write plist: {}", plist_path.display()))?;
 
+    let output = Command::new("launchctl")
+        .args(["bootstrap", &launchd_domain()?])
+        .arg(&plist_path)
+        .output()
+        .context("Failed to run launchctl")?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        // "already loaded" is not an error
-        if !stderr.contains("already loaded") {
-            anyhow::bail!("launchctl load failed: {}", stderr);
-        }
+        let _ = std::fs::remove_file(&plist_path);
+        bail!("launchd did not accept the schedule: {}", String::from_utf8_lossy(&output.stderr).trim());
     }
 
     Ok(())
@@ -154,12 +145,8 @@ pub fn enable_schedule(cron: &str, tasks: &ScheduleTasks) -> Result<()> {
 pub fn disable_schedule() -> Result<()> {
     let plist_path = get_launch_agent_path()?;
 
-    // Unload if loaded
+    unload_agent()?;
     if plist_path.exists() {
-        let _ = Command::new("launchctl")
-            .args(["unload", &plist_path.display().to_string()])
-            .output();
-
         std::fs::remove_file(&plist_path)?;
     }
 
@@ -167,10 +154,42 @@ pub fn disable_schedule() -> Result<()> {
     let mut cfg = config::load_config()?;
     if let Some(ref mut schedule) = cfg.schedule {
         schedule.enabled = false;
+        config::save_config(&cfg)?;
     }
-    config::save_config(&cfg)?;
 
     Ok(())
+}
+
+/// launchd's name for the session of the user who owns the home directory.
+fn launchd_domain() -> Result<String> {
+    let home = dirs::home_dir().context("Could not find home directory")?;
+    Ok(format!("gui/{}", std::fs::metadata(home)?.uid()))
+}
+
+fn is_agent_loaded() -> bool {
+    Command::new("launchctl")
+        .args(["list", LAUNCH_AGENT_LABEL])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Unload the agent and wait until it is gone: launchd refuses to load a new one
+/// with the same label before that.
+fn unload_agent() -> Result<()> {
+    if !is_agent_loaded() {
+        return Ok(());
+    }
+    let output = Command::new("launchctl")
+        .args(["bootout", &format!("{}/{}", launchd_domain()?, LAUNCH_AGENT_LABEL)])
+        .output()
+        .context("Failed to run launchctl")?;
+    for _ in 0..20 {
+        if !is_agent_loaded() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    bail!("launchd did not unload the schedule: {}", String::from_utf8_lossy(&output.stderr).trim())
 }
 
 /// Get current schedule status
@@ -181,20 +200,11 @@ pub fn get_schedule_status() -> Result<ScheduleStatus> {
     let cfg = config::load_config()?;
     let schedule = cfg.schedule.clone().unwrap_or(config::ScheduleConfig {
         enabled: false,
-        cron: "daily".to_string(),
-        tasks: ScheduleTasks::default(),
+        cron: DEFAULT_SCHEDULE.to_string(),
+        tasks: ScheduleTasks::recommended(),
     });
 
-    // Check if loaded via launchctl list
-    let is_loaded = if plist_exists {
-        Command::new("launchctl")
-            .args(["list", LAUNCH_AGENT_LABEL])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    } else {
-        false
-    };
+    let is_loaded = plist_exists && is_agent_loaded();
 
     // Read last run from log
     let last_run = config::get_schedule_log_path()
@@ -213,53 +223,62 @@ pub fn get_schedule_status() -> Result<ScheduleStatus> {
     })
 }
 
-/// Run scheduled tasks now (called by LaunchAgent or manually)
-pub fn run_scheduled_tasks() -> Result<ScheduleRunResult> {
-    let cfg = config::load_config()?;
-    let tasks = cfg.schedule
-        .as_ref()
-        .map(|s| s.tasks.clone())
-        .unwrap_or_default();
+type Task = fn() -> Result<CleanResult>;
 
+/// The chosen tasks in the order they run. The Trash comes last, so that it also
+/// frees what the tasks before it have moved there.
+fn chosen_tasks(tasks: &ScheduleTasks) -> Vec<(&'static str, Task)> {
+    let all: [(bool, &'static str, Task); 6] = [
+        (tasks.clean_dev, "Dev artifacts", clean_old_dev_artifacts),
+        (tasks.clean_packages, "Package caches", clean_package_caches),
+        (tasks.clean_docker, "Docker", || crate::docker::prune(false)),
+        (tasks.clean_system, "System logs", || ops::clean_system(SystemCacheType::SystemLogs, false, None)),
+        (tasks.clean_browsers, "Browser caches", || ops::clean_system(SystemCacheType::BrowserCache, false, None)),
+        (tasks.empty_trash, "Trash", || ops::clean_system(SystemCacheType::Trash, false, None)),
+    ];
+    all.into_iter().filter(|(chosen, ..)| *chosen).map(|(_, name, task)| (name, task)).collect()
+}
+
+/// Names of the chosen tasks.
+pub fn task_names(tasks: &ScheduleTasks) -> Vec<&'static str> {
+    chosen_tasks(tasks).into_iter().map(|(name, _)| name).collect()
+}
+
+fn clean_old_dev_artifacts() -> Result<CleanResult> {
+    let days = config::load_config()?.cleanup.older_than_days.unwrap_or(DEFAULT_DEV_AGE_DAYS);
+    let filter = DevFilter { min_age_days: Some(days.into()), ..Default::default() };
+    let mut paths = Vec::new();
+    for dir in ops::project_dirs()? {
+        paths.extend(ops::scan_dev(&dir, &filter)?.entries.into_iter().map(|e| e.path));
+    }
+    Ok(ops::clean_paths(&paths, false))
+}
+
+fn clean_package_caches() -> Result<CleanResult> {
+    let paths: Vec<PathBuf> = ops::package_caches(None)?.into_iter().map(|c| c.path).collect();
+    Ok(ops::clean_paths(&paths, false))
+}
+
+/// Run the tasks from the config (called by LaunchAgent or manually)
+pub fn run_scheduled_tasks() -> Result<ScheduleRunResult> {
+    let schedule = config::load_config()?.schedule.context("No schedule yet. Run: macpurge schedule enable")?;
+    run_tasks(&schedule.tasks)
+}
+
+/// Run cleanup tasks now, write the result to the log and show a notification.
+pub fn run_tasks(tasks: &ScheduleTasks) -> Result<ScheduleRunResult> {
     let mut total = CleanResult::new();
     let mut tasks_run = Vec::new();
-    // A failed task is reported and does not stop the ones after it.
-    let mut run = |name: &str, task: &dyn Fn() -> Result<CleanResult>| {
+    for (name, task) in chosen_tasks(tasks) {
+        // A failed task is reported and does not stop the ones after it.
         match task() {
             Ok(r) => total.merge(r),
             Err(e) => total.errors.push(format!("{name}: {e:#}")),
         }
         tasks_run.push(name.to_string());
-    };
-
-    if tasks.clean_dev {
-        run("Dev artifacts", &|| {
-            let days = cfg.cleanup.older_than_days.unwrap_or(DEFAULT_DEV_AGE_DAYS);
-            let filter = DevFilter { min_age_days: Some(days.into()), ..Default::default() };
-            let mut paths = Vec::new();
-            for dir in ops::project_dirs()? {
-                paths.extend(ops::scan_dev(&dir, &filter)?.entries.into_iter().map(|e| e.path));
-            }
-            Ok(ops::clean_paths(&paths, false))
-        });
     }
-    if tasks.clean_packages {
-        run("Package caches", &|| {
-            let paths: Vec<PathBuf> = ops::package_caches(None)?.into_iter().map(|c| c.path).collect();
-            Ok(ops::clean_paths(&paths, false))
-        });
-    }
-    if tasks.clean_docker {
-        run("Docker", &|| crate::docker::prune(false));
-    }
-    if tasks.clean_system {
-        run("System logs", &|| ops::clean_system(SystemCacheType::SystemLogs, false, None));
-    }
-    if tasks.clean_browsers {
-        run("Browser caches", &|| ops::clean_system(SystemCacheType::BrowserCache, false, None));
-    }
-    if tasks.empty_trash {
-        run("Trash", &|| ops::clean_system(SystemCacheType::Trash, false, None));
+    if tasks_run.is_empty() {
+        bail!("Choose at least one cleanup task");
     }
 
     let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -313,38 +332,64 @@ pub fn run_scheduled_tasks() -> Result<ScheduleRunResult> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_cron_to_calendar_daily() {
-        let result = cron_to_calendar_interval("daily");
-        assert!(result.contains("Hour"));
-        assert!(result.contains("<integer>3</integer>"));
+    fn interval(schedule: &str) -> Vec<(String, i64)> {
+        let fields = calendar_interval(schedule).unwrap();
+        fields.into_iter().map(|(name, value)| (name, value.as_signed_integer().unwrap())).collect()
+    }
+
+    fn fields(expected: &[(&str, i64)]) -> Vec<(String, i64)> {
+        expected.iter().map(|(name, value)| (name.to_string(), *value)).collect()
     }
 
     #[test]
-    fn test_cron_to_calendar_weekly() {
-        let result = cron_to_calendar_interval("weekly");
-        assert!(result.contains("Weekday"));
+    fn named_schedules_run_at_three() {
+        assert_eq!(interval("daily"), fields(&[("Minute", 0), ("Hour", 3)]));
+        assert_eq!(interval("Weekly"), fields(&[("Minute", 0), ("Hour", 3), ("Weekday", 0)]));
+        assert_eq!(interval("monthly"), fields(&[("Minute", 0), ("Hour", 3), ("Day", 1)]));
     }
 
     #[test]
-    fn test_cron_to_calendar_custom() {
-        let result = cron_to_calendar_interval("30 2 * * *");
-        assert!(result.contains("<integer>2</integer>"));  // Hour
-        assert!(result.contains("<integer>30</integer>")); // Minute
+    fn every_cron_field_counts() {
+        assert_eq!(interval("0 3 * * 0"), interval("weekly"));
+        assert_eq!(
+            interval("30 2 15 6 1"),
+            fields(&[("Minute", 30), ("Hour", 2), ("Day", 15), ("Month", 6), ("Weekday", 1)])
+        );
     }
 
     #[test]
-    fn test_launch_agent_path() {
-        let path = get_launch_agent_path();
-        assert!(path.is_ok());
-        assert!(path.unwrap().display().to_string().contains("LaunchAgents"));
+    fn a_schedule_that_cannot_be_read_is_an_error() {
+        for text in ["", "yearly", "0 3", "0 3 * *", "60 3 * * *", "0 24 * * *", "0 3 * * 8", "0 3 0 * *", "* 3 * * *", "0 */6 * * *", "0 3 * * 1-5"] {
+            let error = calendar_interval(text).unwrap_err().to_string();
+            assert!(error.contains("Unknown schedule"), "{text}: {error}");
+        }
     }
 
     #[test]
-    fn test_generate_plist() {
-        let plist = generate_plist("daily", "/usr/local/bin/macpurge");
-        assert!(plist.contains(LAUNCH_AGENT_LABEL));
-        assert!(plist.contains("schedule"));
-        assert!(plist.contains("run-now"));
+    fn plist_keeps_any_path_intact() {
+        let program = "/Applications/R&D <tools>/macpurge";
+        let xml = generate_plist("weekly", Path::new(program)).unwrap();
+        let agent = Value::from_reader_xml(&xml[..]).unwrap().into_dictionary().unwrap();
+        assert_eq!(agent["Label"].as_string(), Some(LAUNCH_AGENT_LABEL));
+        let arguments: Vec<_> = agent["ProgramArguments"].as_array().unwrap().iter().map(|a| a.as_string().unwrap()).collect();
+        assert_eq!(arguments, [program, "schedule", "run-now"]);
+        assert_eq!(agent["StartCalendarInterval"].as_dictionary().unwrap()["Weekday"].as_signed_integer(), Some(0));
+    }
+
+    #[test]
+    fn a_schedule_needs_tasks() {
+        let none = ScheduleTasks::default();
+        assert!(task_names(&none).is_empty());
+        assert!(enable_schedule("weekly", &none, Path::new("/usr/local/bin/macpurge")).is_err());
+        assert!(run_tasks(&none).is_err());
+        assert_eq!(task_names(&ScheduleTasks::recommended()), ["Dev artifacts", "Package caches"]);
+    }
+
+    #[test]
+    fn the_trash_is_emptied_last() {
+        let all = ScheduleTasks {
+            clean_dev: true, clean_packages: true, clean_docker: true, clean_system: true, clean_browsers: true, empty_trash: true,
+        };
+        assert_eq!(task_names(&all).last(), Some(&"Trash"));
     }
 }

@@ -1,6 +1,7 @@
 //! Pure TUI state: no IO, no terminal. Everything here is unit-testable.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use macpurge::ScheduleTasks;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -171,6 +172,7 @@ pub enum Mode {
 pub enum Confirm {
     Clean { paths: Vec<PathBuf>, size: u64 },
     Archive { path: PathBuf },
+    EnableSchedule { cron: String, tasks: ScheduleTasks },
 }
 
 /// Side effects the event loop must perform; the model itself never does IO.
@@ -180,6 +182,7 @@ pub enum Cmd {
     Load(Section),
     Clean { paths: Vec<PathBuf>, dry_run: bool },
     ToggleSchedule,
+    EnableSchedule { cron: String, tasks: ScheduleTasks },
     Commit(PathBuf),
     Push(PathBuf),
     Archive(PathBuf),
@@ -288,6 +291,7 @@ impl App {
                     match c {
                         Confirm::Clean { paths, .. } => vec![Cmd::Clean { paths, dry_run: false }],
                         Confirm::Archive { path } => vec![Cmd::Archive(path)],
+                        Confirm::EnableSchedule { cron, tasks } => vec![Cmd::EnableSchedule { cron, tasks }],
                     }
                 }
                 _ => {
@@ -492,6 +496,19 @@ mod tests {
         l.toggle_current();
         l.toggle_all();
         assert!(l.selected_paths().is_empty());
+    }
+
+    #[test]
+    fn enabling_the_schedule_needs_a_yes() {
+        let question = Confirm::EnableSchedule { cron: "weekly".into(), tasks: ScheduleTasks::recommended() };
+        let mut app = App::new();
+        app.mode = Mode::Confirm(question.clone());
+        assert!(app.on_key(key(KeyCode::Char('n'))).is_empty());
+        assert_eq!(app.mode, Mode::Normal);
+
+        app.mode = Mode::Confirm(question);
+        let enable = Cmd::EnableSchedule { cron: "weekly".into(), tasks: ScheduleTasks::recommended() };
+        assert_eq!(app.on_key(key(KeyCode::Char('y'))), vec![enable]);
     }
 
     #[test]
