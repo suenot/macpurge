@@ -3,6 +3,7 @@
 //! A comprehensive tool for analyzing and cleaning disk space on macOS,
 //! with special focus on development artifacts and package manager caches.
 
+pub mod archive;
 pub mod scanner;
 pub mod cleaners;
 pub mod reporters;
@@ -26,15 +27,12 @@ pub use scanner::{
     AiToolType, AiModelPath, AiToolInfo, AiModelScanResult, AiModelScanner,
     // Project scanner
     ProjectType, ProjectInfo, ProjectScanner, ProjectTreeEntry,
-    ArchivedProjectEntry, ArchiveManifest,
-    GitRemoteStatus, GitStatus,
-    load_archive_manifest, save_archive_manifest,
-    copy_dir_recursive, unique_dest_path,
-    compress_dir_to_zip, extract_zip_to_dir,
-    clean_artifacts_from_project, unique_zip_dest_path,
+    GitRemoteStatus, GitStatus, artifact_size,
     // Usage tree (sunburst)
     UsageNode, UsageScanOptions, UsageScanProgressData, build_usage_tree,
 };
+
+pub use archive::{ArchiveManifest, ArchiveStep, ArchivedProjectEntry};
 
 pub use cleaners::{
     AppInfo, AppRemnant, ApplicationScanner, CleanOptions, CleanResult, Cleaner,

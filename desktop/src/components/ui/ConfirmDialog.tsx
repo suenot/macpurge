@@ -1,6 +1,7 @@
 'use client';
 
-import { Trash2, AlertTriangle } from 'lucide-react';
+import { clsx } from 'clsx';
+import { Trash2, AlertTriangle, type LucideIcon } from 'lucide-react';
 
 interface ConfirmDialogProps {
   /** Modal title, e.g. "Clean selected caches?" */
@@ -11,14 +12,20 @@ interface ConfirmDialogProps {
   paths?: string[];
   /** Optional human-readable total size, e.g. "1.2 GB". */
   totalSize?: string;
-  /** Label for the destructive confirm button. */
+  /** Label for the confirm button. */
   confirmLabel?: string;
+  /** What happens afterwards. By default: the items are gone for good. */
+  note?: string;
+  /** Set for an action that can be undone: neutral colors instead of red. */
+  reversible?: boolean;
+  /** Icon of the confirm button. */
+  icon?: LucideIcon;
   onCancel: () => void;
   onConfirm: () => void;
 }
 
-// Native window.confirm() is a no-op inside the Tauri WKWebview, so destructive
-// cache cleans use this in-app modal instead. It mirrors the trash-confirm modal
+// Native window.confirm() is a no-op inside the Tauri WKWebview, so actions that
+// remove files use this in-app modal instead. It mirrors the trash-confirm modal
 // used on the Applications page so the look stays consistent.
 export default function ConfirmDialog({
   title,
@@ -26,6 +33,9 @@ export default function ConfirmDialog({
   paths,
   totalSize,
   confirmLabel = 'Delete',
+  note,
+  reversible = false,
+  icon: Icon = Trash2,
   onCancel,
   onConfirm,
 }: ConfirmDialogProps) {
@@ -35,12 +45,17 @@ export default function ConfirmDialog({
       onClick={onCancel}
     >
       <div
-        className="glass-card w-full max-w-md mx-4 rounded-2xl border border-white/10 p-6"
+        className="dialog-card w-full max-w-md mx-4 rounded-2xl p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-3 mb-4">
-          <div className="w-10 h-10 rounded-lg bg-danger-500/10 border border-danger-500/20 flex items-center justify-center flex-shrink-0">
-            <AlertTriangle className="w-5 h-5 text-danger-400" />
+          <div className={clsx(
+            'w-10 h-10 rounded-lg border flex items-center justify-center flex-shrink-0',
+            reversible ? 'bg-brand-500/10 border-brand-500/20' : 'bg-danger-500/10 border-danger-500/20'
+          )}>
+            {reversible
+              ? <Icon className="w-5 h-5 text-brand-300" />
+              : <AlertTriangle className="w-5 h-5 text-danger-400" />}
           </div>
           <h2 className="text-lg font-bold text-white">{title}</h2>
         </div>
@@ -57,9 +72,8 @@ export default function ConfirmDialog({
           </div>
         )}
 
-        <p className="text-xs text-danger-300/90 mt-3">
-          This permanently removes the items above
-          {totalSize ? ` (${totalSize})` : ''} and cannot be undone.
+        <p className={clsx('text-xs mt-3', reversible ? 'text-slate-400' : 'text-danger-300/90')}>
+          {note ?? `This permanently removes the items above${totalSize ? ` (${totalSize})` : ''} and cannot be undone.`}
         </p>
 
         <div className="flex items-center justify-end gap-3 mt-6">
@@ -71,9 +85,12 @@ export default function ConfirmDialog({
           </button>
           <button
             onClick={onConfirm}
-            className="px-4 py-2 bg-danger-500/90 hover:bg-danger-500 text-white rounded-xl transition-all font-medium flex items-center gap-2"
+            className={clsx(
+              'px-4 py-2 text-white rounded-xl transition-all font-medium flex items-center gap-2',
+              reversible ? 'bg-brand-600 hover:bg-brand-500' : 'bg-danger-500/90 hover:bg-danger-500'
+            )}
           >
-            <Trash2 className="w-4 h-4" />
+            <Icon className="w-4 h-4" />
             {confirmLabel}
           </button>
         </div>

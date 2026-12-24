@@ -312,7 +312,7 @@ pub fn push(path: &Path) -> String {
 pub fn archive(path: &Path) -> String {
     match ops::archive_project(path) {
         Ok(e) => format!("Archived {} ({})", e.name, format_size(e.size_bytes)),
-        Err(e) => format!("Archive failed: {e}"),
+        Err(e) => format!("Archive failed: {e:#}"),
     }
 }
 

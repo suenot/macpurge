@@ -57,6 +57,11 @@ body {
     @apply bg-white/5 backdrop-blur-md border border-white/5 shadow-xl transition-all duration-300;
   }
   
+  /* Modal window: opaque, so the page behind does not show through the text. */
+  .dialog-card {
+    @apply bg-dark-card border border-white/10 shadow-2xl;
+  }
+
   .glass-card:hover {
     @apply bg-white/10 border-white/10 transform -translate-y-1 shadow-2xl shadow-brand-500/10;
   }

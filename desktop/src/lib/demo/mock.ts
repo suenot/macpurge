@@ -119,6 +119,8 @@ let projects = projectDefs.map(([name, group, type, gb, art, days, git]) => ({
   project_type: type, has_git: git, last_commit_time: days == null ? null : NOW - days * DAY, artifact_size: Math.round(art * GB),
 }));
 let archived: any[] = [];
+/** Archived demo projects by original path, so a restore can bring them back. */
+const archivedSources = new Map<string, any>();
 
 const recipes = [
   { id: 'dev-weekly', name: 'Weekly dev cleanup', description: 'Build artifacts older than 30 days, package caches and the Trash.', category: 'Developer', estimated_savings: '30-60 GB', steps: [{ action: {}, description: 'Remove stale node_modules and target folders' }, { action: {}, description: 'Clear npm, cargo and pip caches' }, { action: {}, description: 'Empty the Trash' }] },
@@ -348,16 +350,25 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
       const out: string[] = [];
       for (const path of a.paths as string[]) {
         const p = projects.find((x) => x.path === path); if (!p) continue;
-        for (const st of ['cleaning_artifacts', 'compressing', 'deleting_source', 'completed']) { emit('archive-progress', { project_name: p.name, status: st, bytes_copied: 0, total_bytes: p.size_bytes, error: null }); await wait(350); }
+        for (const st of ['compressing', 'deleting_source', 'completed']) { emit('archive-progress', { project_name: p.name, status: st, bytes_copied: 0, total_bytes: p.size_bytes, error: null }); await wait(350); }
         archived.push({ name: p.name, original_path: p.path, archived_path: `${HOME}/Archive/${p.name}.zip`, archived_at: NOW, size_bytes: Math.round(p.size_bytes * 0.18), project_type: p.project_type, archive_format: 'zip' });
-        projects = projects.filter((x) => x.path !== path); freedTotal += p.size_bytes; out.push(path);
+        projects = projects.filter((x) => x.path !== path); archivedSources.set(p.path, p); freedTotal += p.size_bytes; out.push(path);
       }
-      return out;
+      return { done: out, errors: [] };
     }
     case 'list_archived_projects': return clone(archived);
-    case 'restore_projects': { archived = archived.filter((x) => !(a.archivedPaths as string[]).includes(x.archived_path)); return a.archivedPaths; }
+    case 'restore_projects': {
+      const paths = a.archivedPaths as string[];
+      for (const e of archived.filter((x) => paths.includes(x.archived_path))) {
+        for (const st of ['extracting', 'completed']) { emit('archive-progress', { project_name: e.name, status: st, bytes_copied: 0, total_bytes: e.size_bytes, error: null }); await wait(350); }
+        const source = archivedSources.get(e.original_path);
+        if (source) projects = [...projects, source];
+      }
+      archived = archived.filter((x) => !paths.includes(x.archived_path));
+      return { done: paths, errors: [] };
+    }
     case 'get_archive_status': return { configured: true, archive_path: `${HOME}/Archive`, exists: true, total_size: sum(archived.map((x) => x.size_bytes)), project_count: archived.length };
-    case 'get_archive_config': return { scan_batch_size: 8, clean_artifacts_before_archive: true, compress_to_zip: true };
+    case 'get_archive_config': return { scan_batch_size: 8, clean_artifacts_before_archive: true };
     case 'save_archive_config': return null;
     case 'delete_project': projects = projects.filter((x) => x.path !== a.path); return null;
     case 'open_project_in_finder': case 'reveal_in_finder': return null;

@@ -4,16 +4,14 @@
 //! validated through [`validate_delete_target`] and go to the Trash unless the
 //! user's config says otherwise.
 
+use crate::archive::{self, ArchivedProjectEntry};
 use crate::cleaners::{remove_path, CleanResult, SystemCacheType};
 use crate::config::{expand_path, load_config, save_config};
 use crate::scanner::{
-    build_usage_tree, clean_artifacts_from_project, compress_dir_to_zip, copy_dir_recursive,
-    extract_zip_to_dir, load_archive_manifest, save_archive_manifest, unique_dest_path,
-    unique_zip_dest_path, AiToolType, ArchiveManifest, ArchivedProjectEntry, DevToolType,
-    PkgManagerType, ProjectType, UsageNode, UsageScanOptions,
+    build_usage_tree, AiToolType, DevToolType, PkgManagerType, UsageNode, UsageScanOptions,
 };
 use crate::utils::validate_delete_target;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -114,7 +112,8 @@ pub fn scan_usage(root: &Path, on_disk: bool, cancel: &AtomicBool) -> Result<Usa
 
 // ---------- projects: archive / restore ----------
 
-fn archive_dir_from_config() -> Result<PathBuf> {
+/// The configured archive directory. An error when it is not set or missing.
+pub fn archive_dir() -> Result<PathBuf> {
     let cfg = load_config()?;
     let dir = cfg
         .archive_dir
@@ -127,99 +126,42 @@ fn archive_dir_from_config() -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn now_ts() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-/// Archive a project into the configured archive directory. The source is moved
-/// to the Trash only after the archive was verified.
+/// Archive a project into the configured archive directory. See [`archive`].
 pub fn archive_project(source: &Path) -> Result<ArchivedProjectEntry> {
-    let cfg = load_config()?;
-    let archive_dir = archive_dir_from_config()?;
-    let name = source
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .ok_or_else(|| anyhow!("Invalid project path"))?;
-    let project_type = ProjectType::detect(source);
-    validate_delete_target(source)?;
-
-    if cfg.archive.clean_artifacts_before_archive {
-        clean_artifacts_from_project(source);
-    }
-
-    let (dest, size, format) = if cfg.archive.compress_to_zip {
-        let dest = unique_zip_dest_path(&archive_dir, &name);
-        let size = compress_dir_to_zip(source, &dest)?;
-        (dest, size, "zip")
-    } else {
-        let dest = unique_dest_path(&archive_dir, &name);
-        let size = copy_dir_recursive(source, &dest)?;
-        (dest, size, "directory")
-    };
-
-    if let Err(e) = remove_path(source, false, true) {
-        if format == "zip" {
-            let _ = std::fs::remove_file(&dest);
-        } else {
-            let _ = std::fs::remove_dir_all(&dest);
-        }
-        bail!("Failed to remove source after archiving: {e}");
-    }
-
-    let entry = ArchivedProjectEntry {
-        name,
-        original_path: source.to_path_buf(),
-        archived_path: dest,
-        archived_at: now_ts(),
-        size_bytes: size,
-        project_type,
-        archive_format: Some(format.to_string()),
-    };
-    let mut manifest = load_archive_manifest(&archive_dir).unwrap_or(ArchiveManifest { version: 1, entries: Vec::new() });
-    manifest.entries.push(entry.clone());
-    save_archive_manifest(&archive_dir, &manifest)?;
-    Ok(entry)
+    let skip_artifacts = load_config()?.archive.clean_artifacts_before_archive;
+    archive::archive_project(&archive_dir()?, source, skip_artifacts, &|_, _, _| {})
 }
 
 pub fn list_archives() -> Result<Vec<ArchivedProjectEntry>> {
-    let dir = archive_dir_from_config()?;
-    Ok(load_archive_manifest(&dir).map(|m| m.entries).unwrap_or_default())
+    Ok(archive::load_manifest(&archive_dir()?)?.entries)
 }
 
-/// Restore an archived project (matched by name) to its original location.
+/// Restore an archived project to its original location. `name` is the archive
+/// file name or the project name.
 pub fn restore_archive(name: &str) -> Result<PathBuf> {
-    let dir = archive_dir_from_config()?;
-    let mut manifest = load_archive_manifest(&dir).unwrap_or(ArchiveManifest { version: 1, entries: Vec::new() });
-    let idx = manifest
-        .entries
-        .iter()
-        .position(|e| e.name == name)
-        .ok_or_else(|| anyhow!("No archived project named '{name}'"))?;
-    let entry = manifest.entries[idx].clone();
-    let dest = entry.original_path.clone();
-    if dest.exists() {
-        bail!("Destination already exists: {}", dest.display());
+    let dir = archive_dir()?;
+    let entries = archive::load_manifest(&dir)?.entries;
+    archive::restore_project(&dir, &find_archive(&entries, name)?.archived_path, &|_, _, _| {})
+}
+
+/// A file name is unique, a project name is not: with several archives of the
+/// same name the user has to pick one.
+fn find_archive<'a>(entries: &'a [ArchivedProjectEntry], name: &str) -> Result<&'a ArchivedProjectEntry> {
+    let file_name = |e: &ArchivedProjectEntry| {
+        e.archived_path.file_name().unwrap_or_default().to_string_lossy().to_string()
+    };
+    if let Some(entry) = entries.iter().find(|e| file_name(e) == name) {
+        return Ok(entry);
     }
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-    let is_zip = entry.archive_format.as_deref() == Some("zip");
-    if is_zip {
-        extract_zip_to_dir(&entry.archived_path, &dest)?;
-        if let Err(e) = std::fs::remove_file(&entry.archived_path) {
-            let _ = std::fs::remove_dir_all(&dest);
-            bail!("Failed to remove archive zip: {e}");
+    let matches: Vec<_> = entries.iter().filter(|e| e.name == name).collect();
+    match matches[..] {
+        [] => bail!("No archived project named '{name}'"),
+        [entry] => Ok(entry),
+        _ => {
+            let files: Vec<_> = matches.iter().map(|e| file_name(e)).collect();
+            bail!("Several archives are named '{name}'. Use the file name: {}", files.join(", "))
         }
-    } else {
-        copy_dir_recursive(&entry.archived_path, &dest)?;
-        remove_path(&entry.archived_path, false, true)?;
     }
-    manifest.entries.remove(idx);
-    save_archive_manifest(&dir, &manifest)?;
-    Ok(dest)
 }
 
 // ---------- config helpers ----------
@@ -249,6 +191,25 @@ pub fn update_excluded_dir(path: &Path, add: bool) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_is_found_by_file_name_or_unique_project_name() {
+        let entry = |name: &str, file: &str| ArchivedProjectEntry {
+            name: name.into(),
+            original_path: PathBuf::from("/code").join(name),
+            archived_path: PathBuf::from("/archive").join(file),
+            archived_at: 0,
+            size_bytes: 0,
+            project_type: crate::scanner::ProjectType::Unknown,
+            archive_format: Some("zip".into()),
+        };
+        let list = [entry("app", "app.zip"), entry("app", "app_2.zip"), entry("web", "web.zip")];
+        let file = |name: &str| find_archive(&list, name).map(|e| e.archived_path.clone());
+        assert_eq!(file("web").unwrap(), Path::new("/archive/web.zip"));
+        assert_eq!(file("app_2.zip").unwrap(), Path::new("/archive/app_2.zip"));
+        assert!(file("app").unwrap_err().to_string().contains("app.zip, app_2.zip"));
+        assert!(file("none").is_err());
+    }
 
     #[test]
     fn parses_names() {

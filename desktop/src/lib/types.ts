@@ -445,22 +445,26 @@ export interface ProjectSizePayload {
 
 export interface ArchiveProgressPayload {
   project_name: string;
-  status: 'cleaning_artifacts' | 'compressing' | 'copying' | 'deleting_source' | 'completed' | 'error' | 'extracting';
+  status: 'compressing' | 'extracting' | 'deleting_source' | 'completed' | 'error';
   bytes_copied: number;
   total_bytes: number;
   error: string | null;
 }
 
+/** What an archive or restore run did. One failure does not stop the others. */
+export interface ArchiveOutcome {
+  done: string[];
+  errors: { name: string; error: string }[];
+}
+
 export interface ArchiveConfigResponse {
   scan_batch_size: number;
   clean_artifacts_before_archive: boolean;
-  compress_to_zip: boolean;
 }
 
 export interface ArchiveConfigInput {
   scan_batch_size: number;
   clean_artifacts_before_archive: boolean;
-  compress_to_zip: boolean;
 }
 
 // ── Project tree types ────────────────────────

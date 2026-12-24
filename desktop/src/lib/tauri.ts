@@ -34,6 +34,7 @@ import type {
   ProjectInfo,
   ArchivedProjectEntry,
   ProjectSizePayload,
+  ArchiveOutcome,
   ArchiveProgressPayload,
   ArchiveStatusResponse,
   ArchiveConfigResponse,
@@ -307,16 +308,16 @@ export async function calculateProjectSize(path: string): Promise<void> {
   return invoke('calculate_project_size', { path });
 }
 
-export async function archiveProjects(paths: string[]): Promise<string[]> {
-  return invoke<string[]>('archive_projects', { paths });
+export async function archiveProjects(paths: string[]): Promise<ArchiveOutcome> {
+  return invoke<ArchiveOutcome>('archive_projects', { paths });
 }
 
 export async function listArchivedProjects(): Promise<ArchivedProjectEntry[]> {
   return invoke<ArchivedProjectEntry[]>('list_archived_projects');
 }
 
-export async function restoreProjects(archivedPaths: string[]): Promise<string[]> {
-  return invoke<string[]>('restore_projects', { archivedPaths });
+export async function restoreProjects(archivedPaths: string[]): Promise<ArchiveOutcome> {
+  return invoke<ArchiveOutcome>('restore_projects', { archivedPaths });
 }
 
 export async function getArchiveStatus(): Promise<ArchiveStatusResponse> {

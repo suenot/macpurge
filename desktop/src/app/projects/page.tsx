@@ -53,6 +53,7 @@ import type {
   ProjectTreeProject,
   ProjectTreeGroup,
   ArchivedProjectEntry,
+  ArchiveOutcome,
   ArchiveProgressPayload,
   ArchiveStatusResponse,
   ArchiveConfigResponse,
@@ -63,6 +64,7 @@ import type {
 import { formatBytes } from '@/lib/types';
 import { toMessage } from '@/lib/errors';
 import { ProjectRow } from '@/components/ProjectRow';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
 
 type SortField = 'last_modified' | 'size' | 'name';
 type Tab = 'active' | 'archived';
@@ -139,6 +141,7 @@ export default function ProjectsPage() {
   const [actionLoading, setActionLoading] = useState<Map<string, string>>(new Map());
   const [archiveConfig, setArchiveConfig] = useState<ArchiveConfigResponse | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
+  const [confirmingArchive, setConfirmingArchive] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
 
   // ── Streamed-update coalescing ───────────────────────────────────────────
@@ -155,9 +158,14 @@ export default function ProjectsPage() {
   const flushBuffers = useCallback(() => {
     flushFrameRef.current = null;
 
+    // Take the buffers and leave empty ones. React runs the updaters below later,
+    // so clearing these maps here would drop the payloads.
     const sizes = sizeBufferRef.current;
     const groups = groupBufferRef.current;
     const gits = gitBufferRef.current;
+    sizeBufferRef.current = new Map();
+    groupBufferRef.current = new Map();
+    gitBufferRef.current = new Map();
 
     if (sizes.size > 0 || groups.size > 0) {
       setTreeEntries(prev => prev.map(entry => {
@@ -203,8 +211,6 @@ export default function ProjectsPage() {
         }
         return entry;
       }));
-      sizes.clear();
-      groups.clear();
     }
 
     if (gits.size > 0) {
@@ -213,7 +219,6 @@ export default function ProjectsPage() {
         gits.forEach((status, path) => next.set(path, status));
         return next;
       });
-      gits.clear();
     }
   }, []);
 
@@ -283,36 +288,51 @@ export default function ProjectsPage() {
     }
   }, []);
 
-  // Initial load
+  // Subscribe to scan results for the whole life of the page, then load. The
+  // scans below only start work: an event may arrive after its command returned.
   useEffect(() => {
     if (!isTauri()) return;
-    loadProjects();
-  }, [loadProjects]);
+
+    let mounted = true;
+    const unlisteners: Array<() => void> = [];
+
+    const setup = async () => {
+      const subscriptions = await Promise.all([
+        onProjectSizeCalculated((payload) => {
+          sizeBufferRef.current.set(payload.path, payload);
+          scheduleFlush();
+        }),
+        onGroupSizeCalculated((payload) => {
+          groupBufferRef.current.set(payload.path, payload);
+          scheduleFlush();
+        }),
+        onProjectGitStatus((payload) => {
+          gitBufferRef.current.set(payload.path, payload.status);
+          scheduleFlush();
+        }),
+      ]);
+      if (!mounted) {
+        subscriptions.forEach((unlisten) => unlisten());
+        return;
+      }
+      unlisteners.push(...subscriptions);
+      loadProjects();
+    };
+
+    setup().catch((err) => setError(toMessage(err)));
+    return () => {
+      mounted = false;
+      unlisteners.forEach((unlisten) => unlisten());
+    };
+  }, [loadProjects, scheduleFlush]);
 
   // Background size scanning (batched)
   useEffect(() => {
     if (treeEntries.length === 0 || sizesLoaded) return;
 
-    let unlistenProject: (() => void) | undefined;
-    let unlistenGroup: (() => void) | undefined;
     let mounted = true;
 
-    const setup = async () => {
-      // Buffer per-project sizes and flush them once per animation frame
-      // (handles both standalone projects and group children, keyed by path).
-      unlistenProject = await onProjectSizeCalculated((payload) => {
-        if (!mounted) return;
-        sizeBufferRef.current.set(payload.path, payload);
-        scheduleFlush();
-      });
-
-      // Buffer per-group sizes the same way.
-      unlistenGroup = await onGroupSizeCalculated((payload) => {
-        if (!mounted) return;
-        groupBufferRef.current.set(payload.path, payload);
-        scheduleFlush();
-      });
-
+    const scan = async () => {
       // Gather all items to scan
       const standaloneProjects = treeEntries
         .filter(e => e.kind === 'Project') as Array<ProjectTreeEntry & { kind: 'Project' }>;
@@ -344,33 +364,23 @@ export default function ProjectsPage() {
         );
       }
 
-      setSizesLoaded(true);
+      if (mounted) setSizesLoaded(true);
     };
 
-    setup();
+    scan();
     return () => {
       mounted = false;
-      unlistenProject?.();
-      unlistenGroup?.();
     };
-  }, [treeEntries.length, sizesLoaded, archiveConfig, scheduleFlush]);
+  }, [treeEntries.length, sizesLoaded, archiveConfig]);
 
   // Background git status scanning (batched)
   useEffect(() => {
     const gitProjects = allProjects.filter(p => p.has_git);
     if (gitProjects.length === 0 || gitStatusesLoaded) return;
 
-    let unlisten: (() => void) | undefined;
     let mounted = true;
 
-    const setup = async () => {
-      // Buffer git statuses and flush them once per animation frame.
-      unlisten = await onProjectGitStatus((payload) => {
-        if (!mounted) return;
-        gitBufferRef.current.set(payload.path, payload.status);
-        scheduleFlush();
-      });
-
+    const scan = async () => {
       const batchSize = archiveConfig?.scan_batch_size ?? 3;
       for (let i = 0; i < gitProjects.length; i += batchSize) {
         if (!mounted) break;
@@ -379,15 +389,14 @@ export default function ProjectsPage() {
           batch.map(p => checkGitStatus(p.path).catch(console.error))
         );
       }
-      setGitStatusesLoaded(true);
+      if (mounted) setGitStatusesLoaded(true);
     };
 
-    setup();
+    scan();
     return () => {
       mounted = false;
-      unlisten?.();
     };
-  }, [allProjects.length, gitStatusesLoaded, archiveConfig, scheduleFlush]);
+  }, [allProjects.length, gitStatusesLoaded, archiveConfig]);
 
   // Archive progress events
   useEffect(() => {
@@ -404,13 +413,6 @@ export default function ProjectsPage() {
           next.set(payload.project_name, payload);
           return next;
         });
-
-        if (payload.status === 'completed' || payload.status === 'error') {
-          if (payload.status === 'completed') {
-            setSuccess(`${payload.project_name} archived successfully`);
-            setTimeout(() => setSuccess(null), 3000);
-          }
-        }
       });
       // Unmounted while `await onArchiveProgress` was in flight.
       if (!mounted) { unlisten?.(); unlisten = undefined; }
@@ -506,16 +508,24 @@ export default function ProjectsPage() {
     });
   };
 
-  // Archive handler
-  const handleArchive = async () => {
+  // Archive or restore the selection. One project can fail while the others
+  // succeed, so the list is reloaded either way and every error is shown.
+  const runArchiveJob = async (job: (paths: string[]) => Promise<ArchiveOutcome>, verb: string) => {
     if (selectedPaths.size === 0) return;
     setIsArchiving(true);
     setError(null);
 
     try {
-      await archiveProjects(Array.from(selectedPaths));
+      const { done, errors } = await job(Array.from(selectedPaths));
       setSelectedPaths(new Set());
       await loadProjects();
+      if (done.length > 0) {
+        setSuccess(`${done.length} ${done.length === 1 ? 'project' : 'projects'} ${verb}`);
+        setTimeout(() => setSuccess(null), 3000);
+      }
+      if (errors.length > 0) {
+        setError(errors.map((e) => `${e.name}: ${e.error}`).join('\n'));
+      }
     } catch (err) {
       setError(toMessage(err));
     } finally {
@@ -524,23 +534,12 @@ export default function ProjectsPage() {
     }
   };
 
-  // Restore handler
-  const handleRestore = async () => {
-    if (selectedPaths.size === 0) return;
-    setIsArchiving(true);
-    setError(null);
-
-    try {
-      await restoreProjects(Array.from(selectedPaths));
-      setSelectedPaths(new Set());
-      await loadProjects();
-    } catch (err) {
-      setError(toMessage(err));
-    } finally {
-      setIsArchiving(false);
-      setArchiveProgress(new Map());
-    }
+  const handleArchive = () => {
+    setConfirmingArchive(false);
+    return runArchiveJob(archiveProjects, 'archived');
   };
+
+  const handleRestore = () => runArchiveJob(restoreProjects, 'restored');
 
   // Git actions
   const handleAutoCommit = useCallback(async (path: string, e: React.MouseEvent) => {
@@ -608,13 +607,15 @@ export default function ProjectsPage() {
 
     try {
       await deleteProject(path);
-      setTreeEntries(prev => prev.filter(e => getEntryPath(e) !== path));
+      setTreeEntries(prev => prev
+        .filter(e => getEntryPath(e) !== path)
+        .map(e => e.kind === 'Group' ? { ...e, children: e.children.filter(c => c.path !== path) } : e));
       setSelectedPaths(prev => {
         const next = new Set(prev);
         next.delete(path);
         return next;
       });
-      setSuccess('Deleted successfully');
+      setSuccess('Project removed');
       setTimeout(() => setSuccess(null), 3000);
     } catch (err) {
       setError(toMessage(err));
@@ -706,7 +707,7 @@ export default function ProjectsPage() {
           >
             <div className="flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-danger-400" />
-              <span className="text-danger-200">{error}</span>
+              <span className="text-danger-200 whitespace-pre-line">{error}</span>
               <button onClick={() => setError(null)} className="ml-auto hover:text-white">
                 <X className="w-4 h-4" />
               </button>
@@ -806,11 +807,9 @@ export default function ProjectsPage() {
                   prog.status === 'error' ? 'bg-danger-500/10 text-danger-400' :
                   'bg-brand-500/10 text-brand-300'
                 )}>
-                  {prog.status === 'copying' ? 'Copying...' :
-                   prog.status === 'deleting_source' ? 'Cleaning up...' :
-                   prog.status === 'cleaning_artifacts' ? 'Cleaning artifacts...' :
-                   prog.status === 'compressing' ? 'Compressing...' :
-                   prog.status === 'extracting' ? 'Extracting...' :
+                  {prog.status === 'deleting_source' ? 'Moving to Trash...' :
+                   prog.status === 'compressing' ? `Compressing${percent(prog)}` :
+                   prog.status === 'extracting' ? `Extracting${percent(prog)}` :
                    prog.status === 'completed' ? 'Done' :
                    prog.error ?? 'Error'}
                 </span>
@@ -1130,7 +1129,7 @@ export default function ProjectsPage() {
 
               {tab === 'active' ? (
                 <button
-                  onClick={handleArchive}
+                  onClick={() => setConfirmingArchive(true)}
                   disabled={isArchiving || !archiveStatus?.configured}
                   className={clsx(
                     'px-4 py-2 rounded-xl flex items-center gap-2 font-medium text-sm transition-all',
@@ -1169,6 +1168,29 @@ export default function ProjectsPage() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {confirmingArchive && (
+        <ConfirmDialog
+          title={`Archive ${selectedPaths.size} ${selectedPaths.size === 1 ? 'project' : 'projects'}?`}
+          message={
+            'Each project is packed into a zip in your archive directory. Once the zip is checked, the original folder goes to the Trash.' +
+            (archiveConfig?.clean_artifacts_before_archive
+              ? ' Build artifacts such as node_modules are left out of the zip.'
+              : '')
+          }
+          paths={Array.from(selectedPaths)}
+          note="You can restore them from the Archived tab."
+          reversible
+          icon={Archive}
+          confirmLabel="Archive"
+          onCancel={() => setConfirmingArchive(false)}
+          onConfirm={handleArchive}
+        />
+      )}
     </div>
   );
+}
+
+function percent({ bytes_copied, total_bytes }: ArchiveProgressPayload): string {
+  return total_bytes > 0 ? ` ${Math.round((bytes_copied / total_bytes) * 100)}%` : '...';
 }
