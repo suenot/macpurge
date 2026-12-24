@@ -11,12 +11,16 @@
 //! scanner: on Unix with `on_disk` we use `metadata.blocks() * 512` (so e.g.
 //! `Docker.raw` is counted by what it actually occupies, not its logical len).
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use walkdir::WalkDir;
+
+/// Entries deeper than this (the root is depth 0) count toward the sizes of their
+/// folders but get no node of their own, which keeps the tree in memory small.
+const STORED_DEPTH: usize = 12;
 
 /// 512-byte block size used by Unix `stat`/`metadata.blocks()`.
 const BLOCK_SIZE: u64 = 512;
@@ -51,8 +55,6 @@ pub struct UsageNode {
 /// Options controlling a usage scan.
 #[derive(Debug, Clone)]
 pub struct UsageScanOptions {
-    /// Maximum directory depth to descend (root is depth 0).
-    pub max_depth: usize,
     /// When true, size by on-disk blocks (`blocks * 512`); else logical length.
     pub on_disk: bool,
     /// When true, follow symlinks. Default false: symlinks are marked but never
@@ -67,7 +69,6 @@ pub struct UsageScanOptions {
 impl Default for UsageScanOptions {
     fn default() -> Self {
         Self {
-            max_depth: 12,
             on_disk: true,
             follow_links: false,
             excluded: Vec::new(),
@@ -109,8 +110,9 @@ fn file_size(metadata: &std::fs::Metadata, on_disk: bool) -> u64 {
 /// are never traversed (only marked) unless `follow_links` is set, which avoids
 /// cycles and double counting. Unreadable entries are skipped but counted.
 ///
-/// Honors cancellation: checks `cancel` every ~1024 entries and returns the
-/// (partial) tree built so far when set. `progress` is invoked periodically.
+/// Honors cancellation: checks `cancel` every ~1024 entries. A cancelled scan is an
+/// error, so a partial tree is never taken for the whole one. `progress` is invoked
+/// periodically.
 pub fn build_usage_tree(
     root: &Path,
     opts: &UsageScanOptions,
@@ -134,7 +136,6 @@ pub fn build_usage_tree(
 
     let walker = WalkDir::new(&root)
         .follow_links(opts.follow_links)
-        .max_depth(opts.max_depth)
         .contents_first(true);
 
     // `filter_entry` cannot be used to prune here: it is incompatible with
@@ -171,6 +172,7 @@ pub fn build_usage_tree(
         };
 
         let path = entry.path().to_path_buf();
+        let depth = entry.depth();
 
         // Skip globally-excluded paths (and everything nested under them): they
         // are never sized, counted, or rolled into a parent.
@@ -203,6 +205,7 @@ pub fn build_usage_tree(
             };
             roll_into_parent(
                 &path,
+                depth,
                 &root,
                 node,
                 size,
@@ -240,6 +243,7 @@ pub fn build_usage_tree(
             } else {
                 roll_into_parent(
                     &path,
+                    depth,
                     &root,
                     node,
                     size,
@@ -272,6 +276,7 @@ pub fn build_usage_tree(
             };
             roll_into_parent(
                 &path,
+                depth,
                 &root,
                 node,
                 size,
@@ -281,6 +286,10 @@ pub fn build_usage_tree(
                 &mut dir_children,
             );
         }
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        bail!("Scan cancelled");
     }
 
     // Final progress tick.
@@ -318,10 +327,12 @@ pub fn build_usage_tree(
 
 /// Roll a finalized child node (and its size/count) into its parent's
 /// accumulators. The parent is the lexical parent directory of `path`; if it is
-/// outside `root` (shouldn't happen for non-root entries) the node is dropped.
+/// outside `root` (shouldn't happen for non-root entries) the node is dropped. The
+/// node of an entry below [`STORED_DEPTH`] is dropped too, but its size counts.
 #[allow(clippy::too_many_arguments)]
 fn roll_into_parent(
     path: &Path,
+    depth: usize,
     root: &Path,
     node: UsageNode,
     size: u64,
@@ -336,7 +347,9 @@ fn roll_into_parent(
             let parent = parent.to_path_buf();
             *dir_size.entry(parent.clone()).or_insert(0) += size;
             *dir_count.entry(parent.clone()).or_insert(0) += count;
-            dir_children.entry(parent).or_default().push(node);
+            if depth <= STORED_DEPTH {
+                dir_children.entry(parent).or_default().push(node);
+            }
         }
     }
 }
@@ -403,7 +416,7 @@ impl UsageNode {
             out.has_more = true;
             kept.push(UsageNode {
                 name: format!("<{} smaller items>", folded_count),
-                // Point at the parent so the frontend can still drill in there.
+                // Not an item of its own, so it carries the path of its folder.
                 path: self.path.clone(),
                 size_bytes: folded_bytes,
                 file_count: 0,
@@ -478,7 +491,6 @@ mod tests {
     fn scan(root: &Path, on_disk: bool) -> UsageNode {
         let cancel = AtomicBool::new(false);
         let opts = UsageScanOptions {
-            max_depth: 12,
             on_disk,
             follow_links: false,
             excluded: Vec::new(),
@@ -611,7 +623,6 @@ mod tests {
 
         let cancel = AtomicBool::new(false);
         let opts = UsageScanOptions {
-            max_depth: 12,
             on_disk: false,
             follow_links: false,
             excluded: vec![excluded_subdir.clone()],
@@ -640,14 +651,37 @@ mod tests {
         let dir = make_tree();
         let cancel = AtomicBool::new(true); // pre-cancelled
         let opts = UsageScanOptions {
-            max_depth: 12,
             on_disk: false,
             follow_links: false,
             excluded: Vec::new(),
         };
         let mut noop = |_p: UsageScanProgressData| {};
-        // Should not panic and should return some (possibly partial) tree.
+        // A partial tree would show folders smaller than they are.
         let res = build_usage_tree(dir.path(), &opts, &cancel, &mut noop);
-        assert!(res.is_ok());
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn deep_files_count_without_a_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut deep = dir.path().to_path_buf();
+        for level in 0..STORED_DEPTH + 5 {
+            deep.push(format!("d{level}"));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("file"), vec![0u8; 5000]).unwrap();
+
+        let tree = scan(dir.path(), false);
+        assert_eq!((tree.size_bytes, tree.file_count), (5000, 1));
+        assert!(tree.find(&deep).is_none());
+
+        let mut node = &tree;
+        let mut levels = 0;
+        while let Some(child) = node.children.first() {
+            assert_eq!(child.size_bytes, 5000);
+            node = child;
+            levels += 1;
+        }
+        assert_eq!(levels, STORED_DEPTH);
     }
 }

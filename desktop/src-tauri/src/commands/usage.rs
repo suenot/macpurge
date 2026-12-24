@@ -1,9 +1,9 @@
 //! Disk-usage (sunburst) commands.
 //!
-//! `scan_usage` walks a directory off the async runtime (in `spawn_blocking`,
-//! so the UI never freezes), caches the FULL size tree, and returns a pruned
-//! payload for the initial sunburst. Drill-in is served from the cache by
-//! `get_usage_subtree` with no re-walk. Deletion is Trash-only and routed
+//! `scan_usage` walks a directory off the main thread, so the UI never freezes,
+//! caches the FULL size tree, and returns a pruned payload for the initial
+//! sunburst. Drill-in is served from the cache by `get_usage_subtree` with no
+//! re-walk. Deletion is Trash-only and routed
 //! through the same validated `remove_path` used everywhere else.
 
 use macpurge::{build_usage_tree, UsageNode, UsageScanOptions, UsageScanProgressData};
@@ -31,9 +31,9 @@ const SUBTREE_MIN_BYTES: u64 = 64 << 10; // 64 KiB
 
 /// Scan `path` into a size tree, cache the full tree, and return a pruned payload.
 ///
-/// The walk runs inside `spawn_blocking` so the async runtime (and thus the UI)
-/// is never blocked. Progress is emitted on `usage-scan-progress`, throttled to
-/// ~10 events/sec, with a final `{ done: true }` event.
+/// A cancelled scan is an error and leaves the cache as it was. Progress is
+/// emitted on `usage-scan-progress`, throttled to ~10 events/sec, with a final
+/// `{ done: true }` event.
 #[tauri::command]
 pub async fn scan_usage(
     app: AppHandle,
@@ -59,8 +59,7 @@ pub async fn scan_usage(
         ..Default::default()
     };
 
-    // Walk off the async runtime; never walk on the runtime (would freeze UI).
-    let full = tokio::task::spawn_blocking(move || {
+    let full = super::blocking(move || {
         // Throttle progress emits to ~10/sec.
         let mut last_emit = Instant::now() - Duration::from_secs(1);
         let mut progress = |data: UsageScanProgressData| {
@@ -70,10 +69,8 @@ pub async fn scan_usage(
             }
         };
         build_usage_tree(&root, &opts, &SCAN_CANCEL, &mut progress)
-            .map_err(|e| e.to_string())
     })
-    .await
-    .map_err(|e| format!("scan task failed: {}", e))??;
+    .await?;
 
     let payload = full.to_payload(PAYLOAD_DEPTH, PAYLOAD_TOP_N, PAYLOAD_MIN_BYTES);
 
@@ -118,7 +115,7 @@ pub fn cancel_usage_scan() -> bool {
 /// through a symlink, rejects protected roots). The freed node is pruned from
 /// the cached tree so the UI's totals stay consistent without a re-scan.
 #[tauri::command]
-pub fn trash_usage_item(
+pub async fn trash_usage_item(
     cache: State<'_, UsageCache>,
     path: String,
 ) -> Result<u64, String> {
@@ -129,7 +126,8 @@ pub fn trash_usage_item(
 
     // SAFE delete only: trash-aware, validated. `remove_path(.., false, true)`
     // moves to Trash and returns the freed size.
-    let freed = macpurge::remove_path(&p, false, true).map_err(|e| e.to_string())?;
+    let item = p.clone();
+    let freed = super::blocking(move || macpurge::remove_path(&item, false, true)).await?;
 
     // Best-effort: drop the trashed node from the cached tree.
     if let Ok(mut guard) = cache.0.lock() {

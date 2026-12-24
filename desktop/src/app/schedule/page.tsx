@@ -22,7 +22,7 @@ import {
 import type { ScheduleStatus, ScheduleTasks, ScheduleRunResult } from '@/lib/types';
 import { formatBytes } from '@/lib/types';
 import { toMessage } from '@/lib/errors';
-import { useConfirmBeforeDelete } from '@/hooks/useConfirmBeforeDelete';
+import { useCleanupSettings } from '@/hooks/useCleanupSettings';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import ErrorMessage from '@/components/ui/ErrorMessage';
 
@@ -58,7 +58,7 @@ export default function SchedulePage() {
   const [runResult, setRunResult] = useState<ScheduleRunResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmingRun, setConfirmingRun] = useState(false);
-  const confirmBeforeDelete = useConfirmBeforeDelete();
+  const { confirmBeforeDelete, useTrash } = useCleanupSettings();
 
   const [selectedCron, setSelectedCron] = useState('weekly');
   const [tasks, setTasks] = useState<ScheduleTasks>(defaultTasks);
@@ -158,7 +158,9 @@ export default function SchedulePage() {
         <ConfirmDialog
           title="Run the cleanup now?"
           message={`It cleans: ${chosenTasks.map(({ label }) => label).join(', ')}.`}
-          note="Files go to the Trash unless Use Trash is off in Settings. Docker data and the contents of the Trash are removed for good."
+          note={useTrash
+            ? 'Files go to the Trash. Docker data and the contents of the Trash are removed for good.'
+            : 'All of this is removed for good and cannot be undone.'}
           confirmLabel="Run Now"
           onCancel={() => setConfirmingRun(false)}
           onConfirm={runNow}

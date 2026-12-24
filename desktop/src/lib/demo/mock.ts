@@ -1,5 +1,6 @@
 // In-memory mock of the Tauri backend, used only by the website demo build.
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import pkg from '../../../package.json';
 
 const GB = 1024 ** 3;
 const HOME = '/Users/dev';
@@ -201,6 +202,8 @@ function removeFromAll(path: string): number {
 }
 
 let freedTotal = 0;
+let cleanupCancelled = false;
+let usageScanCancelled = false;
 const disk = () => {
   const total = 994 * GB, used = 640 * GB - freedTotal;
   return { name: 'Macintosh HD', mount_point: '/', total_bytes: total, available_bytes: total - used - 42 * GB, used_bytes: used + 42 * GB, usage_percent: ((used + 42 * GB) / total) * 100, disk_type: 'system', fs_type: 'apfs' };
@@ -227,7 +230,9 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
       const paths: string[] = a.paths;
       emit('clean-started', { total_items: paths.length, paths });
       let freed = 0, i = 0;
+      cleanupCancelled = false;
       for (const p of paths) {
+        if (cleanupCancelled) break;
         emit('clean-progress', { current_index: i, total_items: paths.length, current_path: p, status: 'deleting', bytes_freed: 0, error: null });
         await wait(450);
         const b = removeFromAll(p);
@@ -235,11 +240,12 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
         emit('clean-progress', { current_index: i, total_items: paths.length, current_path: p, status: 'deleted', bytes_freed: b, error: null });
         i++;
       }
-      emit('clean-completed', { items_removed: paths.length, bytes_freed: freed, errors: [], cancelled: false }, 100);
-      return cleanRes(paths, freed);
+      emit('clean-completed', { items_removed: i, bytes_freed: freed, errors: [], cancelled: cleanupCancelled }, 100);
+      return cleanRes(paths.slice(0, i), freed);
     }
     case 'clean_path': { const b = removeFromAll(a.path); freedTotal += b; return b; }
-    case 'cancel_cleanup': case 'cancel_usage_scan': return false;
+    case 'cancel_cleanup': cleanupCancelled = true; return true;
+    case 'cancel_usage_scan': usageScanCancelled = true; return true;
 
     case 'get_config': return clone(config);
     case 'add_project_dir': case 'remove_project_dir': case 'add_excluded_dir': case 'remove_excluded_dir': case 'set_archive_dir': case 'clear_archive_dir': return clone(config);
@@ -338,7 +344,8 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
 
     case 'get_home_dir': return HOME;
     case 'scan_usage': {
-      for (let i = 1; i <= 6; i++) { emit('usage-scan-progress', { scanned_items: i * 94000, current_path: HOME + '/Library', bytes_so_far: i * 90 * GB, unreadable_count: 0, done: false }); await wait(220); }
+      usageScanCancelled = false;
+      for (let i = 1; i <= 6; i++) { if (usageScanCancelled) throw 'Scan cancelled'; emit('usage-scan-progress', { scanned_items: i * 94000, current_path: HOME + '/Library', bytes_so_far: i * 90 * GB, unreadable_count: 0, done: false }); await wait(220); }
       emit('usage-scan-progress', { scanned_items: 560000, current_path: '', bytes_so_far: usageTree.size_bytes, unreadable_count: 0, done: true });
       return clone(usageTree);
     }
@@ -346,7 +353,7 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
     case 'trash_usage_item': { const b = removeNode(usageTree, a.path); freedTotal += b; return b; }
 
     case 'get_cli_status': return { installed: false, path: null, version: null, on_path: false, bundled: true };
-    case 'install_cli': await wait(700); return { installed: true, path: '/usr/local/bin/macpurge', version: '0.1.0', on_path: true, bundled: true };
+    case 'install_cli': await wait(700); return { installed: true, path: '/usr/local/bin/macpurge', version: pkg.version, on_path: true, bundled: true };
     default: return null;
   }
 }

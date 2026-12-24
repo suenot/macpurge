@@ -19,8 +19,11 @@ import { scanSystem, cleanSystemCategory, isTauri } from '@/lib/tauri';
 import type { SystemScanResult } from '@/lib/types';
 import { formatBytes } from '@/lib/types';
 import { IS_DEMO } from '@/lib/bridge';
+import { cleanEach, errorText } from '@/lib/clean';
+import { toMessage } from '@/lib/errors';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
-import { useConfirmBeforeDelete } from '@/hooks/useConfirmBeforeDelete';
+import ErrorMessage from '@/components/ui/ErrorMessage';
+import { useCleanupSettings } from '@/hooks/useCleanupSettings';
 
 const categoryIcons: Record<string, typeof Shield> = {
   user_cache: HardDrive,
@@ -40,9 +43,10 @@ export default function SystemPage() {
   const [cleaning, setCleaning] = useState<Set<string>>(new Set());
   const [cleaned, setCleaned] = useState<Set<string>>(new Set());
   const [confirmClean, setConfirmClean] = useState(false);
-  const confirmBeforeDelete = useConfirmBeforeDelete();
+  const [error, setError] = useState<string | null>(null);
+  const { confirmBeforeDelete, useTrash } = useCleanupSettings();
 
-  const handleScan = async () => {
+  const scan = async () => {
     if (!isTauri()) return;
     setScanning(true);
     setResult(null);
@@ -52,10 +56,15 @@ export default function SystemPage() {
       const data = await scanSystem();
       setResult(data);
     } catch (err) {
-      console.error('System scan failed:', err);
+      setError(toMessage(err));
     } finally {
       setScanning(false);
     }
+  };
+
+  const handleScan = () => {
+    setError(null);
+    scan();
   };
 
   // Website demo only: scan on open so the list is populated.
@@ -85,23 +94,21 @@ export default function SystemPage() {
   const runClean = async () => {
     if (!isTauri() || selected.size === 0) return;
     setConfirmClean(false);
-    for (const cat of selected) {
-      setCleaning((prev) => new Set([...prev, cat]));
-      try {
-        await cleanSystemCategory(cat);
-        setCleaned((prev) => new Set([...prev, cat]));
-      } catch (err) {
-        console.error('Clean failed for', cat, err);
-      } finally {
-        setCleaning((prev) => {
-          const next = new Set(prev);
-          next.delete(cat);
-          return next;
-        });
-      }
-    }
+    setError(null);
+    // The Trash goes first: what the other categories move there has to stay.
+    const categories = [...selected].sort((a, b) => Number(b === 'trash') - Number(a === 'trash'));
+    const errors = await cleanEach(
+      categories,
+      async (cat) => {
+        setCleaning(new Set([cat]));
+        return (await cleanSystemCategory(cat)).errors;
+      },
+      (cat) => setCleaned((prev) => new Set([...prev, cat]))
+    );
+    setCleaning(new Set());
+    setError(errorText(errors));
     // Re-scan
-    handleScan();
+    scan();
   };
 
   const totalSelected = result
@@ -120,7 +127,7 @@ export default function SystemPage() {
         </div>
         <button
           onClick={handleScan}
-          disabled={scanning}
+          disabled={scanning || cleaning.size > 0}
           className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white font-medium transition-all disabled:opacity-50"
         >
           {scanning ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
@@ -238,7 +245,7 @@ export default function SystemPage() {
       {confirmClean && (
         <ConfirmDialog
           title="Clean selected caches?"
-          message={`Permanently delete ${selected.size} categor${selected.size === 1 ? 'y' : 'ies'} of system caches and logs.`}
+          message={`Clean ${selected.size} categor${selected.size === 1 ? 'y' : 'ies'} of system caches and logs.`}
           paths={
             result
               ? result.categories
@@ -248,6 +255,10 @@ export default function SystemPage() {
           }
           totalSize={formatBytes(totalSelected)}
           confirmLabel="Clean"
+          toTrash={useTrash && !selected.has('trash')}
+          note={useTrash && selected.has('trash') && selected.size > 1
+            ? 'What is in the Trash now is removed for good. The other items go to the Trash.'
+            : undefined}
           onCancel={() => setConfirmClean(false)}
           onConfirm={runClean}
         />

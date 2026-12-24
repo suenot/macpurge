@@ -7,6 +7,11 @@ import { listApps, getAppSizes, trashApp, isTauri } from '@/lib/tauri';
 import type { AppInfo } from '@/lib/types';
 import { formatBytes } from '@/lib/types';
 import { motion } from 'framer-motion';
+import { toMessage } from '@/lib/errors';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
+import ErrorMessage from '@/components/ui/ErrorMessage';
+
+const bySize = (apps: AppInfo[]) => [...apps].sort((a, b) => b.total_size_bytes - a.total_size_bytes);
 
 export default function AppsPage() {
   const [apps, setApps] = useState<AppInfo[]>([]);
@@ -18,62 +23,58 @@ export default function AppsPage() {
   const [loadingSizes, setLoadingSizes] = useState(false);
   const [trashing, setTrashing] = useState<string | null>(null);
   const [confirmApp, setConfirmApp] = useState<AppInfo | null>(null);
-  const abortRef = useRef(false);
+  // Number of the latest load. An older one stops and leaves the list alone.
+  const latestLoad = useRef(0);
 
   const loadApps = async () => {
     if (!isTauri()) { setIsLoading(false); return; }
 
+    const load = ++latestLoad.current;
     setIsLoading(true);
+    setLoadingSizes(false);
     setError(null);
-    abortRef.current = true; // cancel any pending size loading
 
     try {
       const appList = await listApps();
-      setApps(appList.sort((a, b) => b.total_size_bytes - a.total_size_bytes));
+      if (load !== latestLoad.current) return;
+      setApps(bySize(appList));
 
       // Phase 2: lazily load data/cache sizes in background
-      abortRef.current = false;
-      loadAppSizes(appList);
+      loadAppSizes(appList, load);
     } catch (err) {
-      setError(err as string);
+      if (load === latestLoad.current) setError(toMessage(err));
     } finally {
-      setIsLoading(false);
+      if (load === latestLoad.current) setIsLoading(false);
     }
   };
 
-  const loadAppSizes = async (appList: AppInfo[]) => {
-    if (!isTauri()) return;
+  const loadAppSizes = async (appList: AppInfo[], load: number) => {
     setLoadingSizes(true);
 
-    // Load sizes for each app sequentially to avoid overloading
-    const updated = [...appList];
-    for (let i = 0; i < updated.length; i++) {
-      if (abortRef.current) break;
+    // The sizes go into the list as it is now: an app may have been trashed meanwhile.
+    const sizesByPath = new Map<string, Partial<AppInfo>>();
+    const showSizes = () =>
+      setApps((prev) => bySize(prev.map((app) => ({ ...app, ...sizesByPath.get(app.path) }))));
 
-      const app = updated[i];
+    // Load sizes for each app sequentially to avoid overloading
+    for (const [i, app] of appList.entries()) {
       try {
         const sizes = await getAppSizes(app.path);
-        updated[i] = {
-          ...app,
+        sizesByPath.set(app.path, {
           data_size_bytes: sizes.data_size_bytes,
           cache_size_bytes: sizes.cache_size_bytes,
           total_size_bytes: app.size_bytes + sizes.data_size_bytes + sizes.cache_size_bytes,
-        };
-
-        // Update state every 5 apps for responsiveness
-        if (i % 5 === 0 || i === updated.length - 1) {
-          const sorted = [...updated].sort((a, b) => b.total_size_bytes - a.total_size_bytes);
-          setApps(sorted);
-        }
+        });
       } catch {
         // Skip on error
       }
+      if (load !== latestLoad.current) return;
+
+      // Update state every 5 apps for responsiveness
+      if (i % 5 === 0) showSizes();
     }
 
-    if (!abortRef.current) {
-      const sorted = [...updated].sort((a, b) => b.total_size_bytes - a.total_size_bytes);
-      setApps(sorted);
-    }
+    showSizes();
     setLoadingSizes(false);
   };
 
@@ -91,7 +92,7 @@ export default function AppsPage() {
       await trashApp(app.path);
       setApps((prev) => prev.filter((a) => a.path !== app.path));
     } catch (err) {
-      setError(`Failed to trash ${app.name}: ${err}`);
+      setError(`Failed to move ${app.name} to the Trash: ${toMessage(err)}`);
     } finally {
       setTrashing(null);
     }
@@ -99,7 +100,7 @@ export default function AppsPage() {
 
   useEffect(() => {
     loadApps();
-    return () => { abortRef.current = true; };
+    return () => { latestLoad.current++; };
   }, []);
 
   const filteredApps = apps.filter((app) =>
@@ -149,11 +150,7 @@ export default function AppsPage() {
           />
         </div>
 
-        {error && (
-          <div className="mb-2 px-4 py-2 rounded-xl border border-danger-500/30 bg-danger-500/10 text-sm text-danger-300">
-            {error}
-          </div>
-        )}
+        {error && <ErrorMessage message={error} onDismiss={() => setError(null)} />}
       </div>
 
       {/* Apps List */}
@@ -241,45 +238,16 @@ export default function AppsPage() {
 
       {/* Trash confirmation modal */}
       {confirmApp && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
-          onClick={() => setConfirmApp(null)}
-        >
-          <div
-            className="dialog-card w-full max-w-md mx-4 rounded-2xl p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-10 h-10 rounded-lg bg-danger-500/10 border border-danger-500/20 flex items-center justify-center flex-shrink-0">
-                <Trash2 className="w-5 h-5 text-danger-400" />
-              </div>
-              <h2 className="text-lg font-bold text-white">Move to Trash?</h2>
-            </div>
-            <p className="text-sm text-slate-300">
-              Move <span className="font-semibold text-white">{confirmApp.name}</span> to the Trash?
-            </p>
-            <p className="text-xs text-slate-500 font-mono mt-1 break-all">{confirmApp.path}</p>
-            <p className="text-xs text-slate-400 mt-3">
-              The app bundle goes to the Trash and can be restored from there. Its data
-              and caches are left untouched.
-            </p>
-            <div className="flex items-center justify-end gap-3 mt-6">
-              <button
-                onClick={() => setConfirmApp(null)}
-                className="px-4 py-2 bg-white/5 hover:bg-white/10 text-white rounded-xl transition-all font-medium"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={confirmTrash}
-                className="px-4 py-2 bg-danger-500/90 hover:bg-danger-500 text-white rounded-xl transition-all font-medium flex items-center gap-2"
-              >
-                <Trash2 className="w-4 h-4" />
-                Move to Trash
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          title={`Move ${confirmApp.name} to the Trash?`}
+          message="You can restore the app from the Trash until you empty it."
+          paths={[confirmApp.path]}
+          note="Its data and caches are left untouched."
+          reversible
+          confirmLabel="Move to Trash"
+          onCancel={() => setConfirmApp(null)}
+          onConfirm={confirmTrash}
+        />
       )}
     </div>
   );

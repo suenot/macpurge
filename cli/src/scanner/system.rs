@@ -42,7 +42,7 @@ impl SystemCacheType {
 
     pub fn description(&self) -> &'static str {
         match self {
-            Self::UserCache => "Application cache files in ~/Library/Caches",
+            Self::UserCache => "Application cache files in ~/Library/Caches, without browsers and Mail",
             Self::BrowserCache => "Browser cache files (Chrome, Safari, Firefox, etc.)",
             Self::SystemLogs => "Application log files in ~/Library/Logs",
             Self::IOSBackups => "iOS device backup files",
@@ -117,10 +117,19 @@ fn items_under(home: &Path, kind: SystemCacheType, min_age_days: Option<u64>) ->
             }
             continue;
         }
-        let children = std::fs::read_dir(&root).with_context(|| format!("Cannot read {}", root.display()))?;
-        for path in children.flatten().map(|e| e.path()) {
+        let children = match kind {
+            SystemCacheType::UserCache => {
+                let covered: Vec<PathBuf> = [SystemCacheType::BrowserCache, SystemCacheType::MailCaches]
+                    .iter()
+                    .flat_map(|k| k.roots(home))
+                    .collect();
+                folders_outside(&root, &covered)?
+            }
+            _ => children_of(&root)?,
+        };
+        for path in children {
             let keep = match kind {
-                SystemCacheType::UserCache | SystemCacheType::IOSBackups => path.is_dir(),
+                SystemCacheType::IOSBackups => path.is_dir(),
                 SystemCacheType::DownloadsOld => !is_hidden(&path) && modified_before(&path, cutoff),
                 _ => true,
             };
@@ -141,6 +150,29 @@ fn items_under(home: &Path, kind: SystemCacheType, min_age_days: Option<u64>) ->
     }
     items.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
     Ok(items)
+}
+
+fn children_of(dir: &Path) -> Result<Vec<PathBuf>> {
+    let entries = std::fs::read_dir(dir).with_context(|| format!("Cannot read {}", dir.display()))?;
+    Ok(entries.flatten().map(|e| e.path()).collect())
+}
+
+/// The folders in `dir` without the ones in `covered`, which another category lists.
+/// A folder around a covered one (`Google` around `Google/Chrome`) is replaced by
+/// its other subfolders.
+fn folders_outside(dir: &Path, covered: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut folders = Vec::new();
+    for path in children_of(dir)? {
+        if covered.contains(&path) || !path.is_dir() {
+            continue;
+        }
+        if covered.iter().any(|c| c.starts_with(&path)) {
+            folders.extend(folders_outside(&path, covered)?);
+        } else {
+            folders.push(path);
+        }
+    }
+    Ok(folders)
 }
 
 fn is_hidden(path: &Path) -> bool {
@@ -300,6 +332,29 @@ mod tests {
             names(home.path(), SystemCacheType::UserCache, None),
             ["Library/Caches/big", "Library/Caches/mid"]
         );
+    }
+
+    #[test]
+    fn a_cache_belongs_to_one_category() {
+        let home = tempfile::tempdir().unwrap();
+        let caches = home.path().join("Library/Caches");
+        for folder in ["Google/Chrome", "Google/AndroidStudio", "Firefox", "com.apple.mail", "app"] {
+            put(caches.join(folder).join("x"), 2 << 20);
+        }
+        let sorted = |kind| {
+            let mut found = names(home.path(), kind, None);
+            found.sort();
+            found
+        };
+        assert_eq!(
+            sorted(SystemCacheType::UserCache),
+            ["Library/Caches/Google/AndroidStudio", "Library/Caches/app"]
+        );
+        assert_eq!(
+            sorted(SystemCacheType::BrowserCache),
+            ["Library/Caches/Firefox", "Library/Caches/Google/Chrome"]
+        );
+        assert_eq!(sorted(SystemCacheType::MailCaches), ["Library/Caches/com.apple.mail"]);
     }
 
     #[test]
