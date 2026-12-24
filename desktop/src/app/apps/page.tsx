@@ -52,7 +52,7 @@ export default function AppsPage() {
 
       const app = updated[i];
       try {
-        const sizes = await getAppSizes(app.name, app.bundle_id);
+        const sizes = await getAppSizes(app.path);
         updated[i] = {
           ...app,
           data_size_bytes: sizes.data_size_bytes,

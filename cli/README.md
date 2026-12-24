@@ -58,8 +58,8 @@ macpurge clean path PATH...               # protected locations are refused
 
 ```bash
 macpurge apps list
-macpurge apps remnants                    # files of applications that are gone
-macpurge apps uninstall "App Name"
+macpurge apps remnants                    # what applications that are gone seem to have left
+macpurge apps uninstall "App Name"        # or the bundle ID or path; asks first
 ```
 
 ## Projects
@@ -67,7 +67,7 @@ macpurge apps uninstall "App Name"
 ```bash
 macpurge projects list                    # sizes and git state
 macpurge projects status [PATH]
-macpurge projects commit PATH             # stage everything, automatic message
+macpurge projects commit PATH             # stage everything, automatic message; stops at files with secrets
 macpurge projects push PATH               # all remotes, or --remote NAME
 macpurge projects archive PATH...         # zip into the archive directory
 macpurge projects archives
@@ -110,6 +110,8 @@ The file is `~/.macpurge/config.toml`; all keys are in the [main README](../READ
 | Haskell | `.stack-work` |
 | Swift | `.build` |
 | Dart, Flutter | `.dart_tool`, `build` |
+
+A folder counts only with the marks of its tool, for example `target` next to `Cargo.toml` or `build` next to a Gradle file. Folders with files tracked by git and folders inside applications are skipped. The age is that of the last change in the project or in the folder, whichever is later.
 
 ## Requirements
 

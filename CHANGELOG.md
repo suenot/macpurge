@@ -17,8 +17,18 @@ All notable changes to MacPurge (CLI and desktop app) are listed here. The forma
 - Archives are always zip files. The "Compress to ZIP" setting is gone; folder archives made by earlier versions can still be restored.
 - "Clean artifacts" became "Skip Build Artifacts": `node_modules`, `target` and similar folders are left out of the zip and are no longer deleted from the project first. Folders with files tracked by git are always archived.
 - The desktop app asks for confirmation before it archives projects.
+- `apps uninstall` takes the name, bundle ID or path of an installed application; a part of a name is an error. It removes only files with the bundle ID or the full name of that application.
+- `apps remnants` lists the files it found and leaves out everything of vendors whose software is still on the Mac.
+- Xcode Archives, simulators and Android emulators are no longer called safe: `clean devtools` skips them, and the desktop app marks them "check first".
+- The age of a dev artifact is the last change of its project or of any file in it, not the date of the folder.
+- A commit from MacPurge is refused when a new or changed file looks like it holds keys or passwords.
 
 ### Fixed
+- Folders that only share a name with build output (`build`, `bin`, `vendor`, `target`...) are no longer offered as dev artifacts, and neither are `node_modules` inside installed applications.
+- `.next`, `.nuxt`, `.stack-work`, `.build`, `.dart_tool`, `.pytest_cache`, `.mypy_cache` and `.tox` are found.
+- Standard folders of the home directory, folders with keys and mail, and parts of macOS cannot be deleted by any command.
+- Sizes of applications and other deleted items are what they take on disk: Docker no longer shows the maximum size of its virtual disk.
+- Applications in subfolders of `/Applications` are listed.
 - Scheduled cleanup spares dev artifacts modified in the last 30 days, or in the period set in `cleanup.older_than_days`, and reports tasks that failed.
 - "Empty Trash" empties the Trash instead of moving its files into it again.
 - Xcode data is no longer deleted without a question.

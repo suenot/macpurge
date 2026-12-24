@@ -70,14 +70,14 @@ let sysCats = sysDef.map(([c, name, d, paths]) => ({
 let devtools: any[] = [
   { tool: 'xcode', is_installed: true, cache_paths: [
     { path: `${HOME}/Library/Developer/Xcode/DerivedData`, size_bytes: 41 * GB, description: 'Build products', category: 'DerivedData', safe_to_clean: true },
-    { path: `${HOME}/Library/Developer/CoreSimulator/Devices`, size_bytes: 38 * GB, description: 'Simulator devices', category: 'Simulators', safe_to_clean: true },
-    { path: `${HOME}/Library/Developer/Xcode/Archives`, size_bytes: 19 * GB, description: 'App archives', category: 'Archives', safe_to_clean: true },
+    { path: `${HOME}/Library/Developer/CoreSimulator/Devices`, size_bytes: 38 * GB, description: 'Simulators and their data', category: 'Simulators', safe_to_clean: false },
+    { path: `${HOME}/Library/Developer/Xcode/Archives`, size_bytes: 19 * GB, description: 'Xcode Archives', category: 'Archives', safe_to_clean: false },
   ], total_size: 0 },
   { tool: 'docker', is_installed: true, cache_paths: [
-    { path: `${HOME}/Library/Containers/com.docker.docker/Data/vms`, size_bytes: Math.round(27.5 * GB), description: 'Docker VM disk image', category: 'Images', safe_to_clean: true },
+    { path: `${HOME}/Library/Containers/com.docker.docker/Data/vms`, size_bytes: Math.round(27.5 * GB), description: 'Docker VM disk image', category: 'Images', safe_to_clean: false },
   ], total_size: 0 },
   { tool: 'android_studio', is_installed: true, cache_paths: [
-    { path: `${HOME}/.android/avd`, size_bytes: Math.round(9.4 * GB), description: 'Virtual devices', category: 'Emulators', safe_to_clean: true },
+    { path: `${HOME}/.android/avd`, size_bytes: Math.round(9.4 * GB), description: 'Android emulators (AVD)', category: 'Emulators', safe_to_clean: false },
     { path: `${HOME}/.gradle/caches`, size_bytes: Math.round(5.2 * GB), description: 'Gradle caches', category: 'Gradle', safe_to_clean: true },
   ], total_size: 0 },
 ];
@@ -244,7 +244,7 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
     case 'request_standard_folders': return [];
 
     case 'list_apps': return clone(apps);
-    case 'get_app_sizes': { const ap = apps.find((x) => x.name === a.appName); return { app_name: a.appName, data_size_bytes: ap?.data_size_bytes ?? 0, cache_size_bytes: ap?.cache_size_bytes ?? 0 }; }
+    case 'get_app_sizes': { const ap = apps.find((x) => x.path === a.path); return { data_size_bytes: ap?.data_size_bytes ?? 0, cache_size_bytes: ap?.cache_size_bytes ?? 0 }; }
     case 'trash_app': { apps = apps.filter((x) => x.path !== a.path); return null; }
 
     case 'scan_packages': {

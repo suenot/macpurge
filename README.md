@@ -18,7 +18,7 @@ The desktop app uses the CLI crate as a library (`macpurge = { path = "../../cli
 
 ## Features
 
-Deleted files go to the macOS Trash by default (`cleanup.use_trash`), so a cleanup can be undone.
+Deleted files go to the macOS Trash by default (`cleanup.use_trash`), so a cleanup can be undone. Folders such as `~/Documents` and `~/Library` themselves, everything in `~/.ssh` and other key folders, and parts of macOS are never deleted.
 
 ### Disk Overview and Disk Usage
 - Free space of all mounted volumes in the app and in the menu bar, updated when a drive is connected or removed (DiskArbitration)
@@ -26,11 +26,12 @@ Deleted files go to the macOS Trash by default (`cleanup.use_trash`), so a clean
 
 ### Dev Artifacts
 - Finds `node_modules`, `target`, `.venv`, `__pycache__`, `.next`, `.gradle`, `build`, `vendor`, `deps`, `.stack-work`, `.build`, `.dart_tool` and similar folders in your project directories
-- Filters by minimum size and age, dry run in the CLI
+- A folder counts only when a tool can recreate it: `target` next to `Cargo.toml`, `build` next to a Gradle file and so on; folders tracked by git are left alone
+- Filters by minimum size and by the last change of the project, dry run in the CLI
 
 ### Applications
 - Installed applications with sizes
-- CLI: files an application keeps in `~/Library`, remnants of uninstalled applications, full uninstall
+- CLI: full uninstall of an application with its files in `~/Library`, a list of what applications that are gone seem to have left
 
 ### Package Caches
 - npm, yarn, pnpm, pip, cargo, rustup, go, gem, brew, composer
@@ -41,6 +42,7 @@ Deleted files go to the macOS Trash by default (`cleanup.use_trash`), so a clean
 ### Dev Tools
 - Xcode: DerivedData, Archives, device support files, simulators
 - Android Studio: SDK, AVD images, Gradle caches
+- Archives, simulators, AVD images, the SDK and virtual machines are marked "check first" and are not part of a general cleanup
 - Docker: disk use of images, containers, volumes and build cache; the cleanup removes dangling images and the build cache, never containers or volumes
 - Virtual machines: Parallels, UTM, VMware, VirtualBox
 
@@ -50,13 +52,13 @@ Deleted files go to the macOS Trash by default (`cleanup.use_trash`), so a clean
 
 ### Projects
 - Projects from the configured directories with their type, size and git state (uncommitted changes, unpushed commits per remote)
-- Commit and push to all remotes
+- Commit and push to all remotes; a commit is refused when a file looks like it holds secrets
 - Archive a project to a zip in a directory you choose, and restore it later
 
 ### Scheduled Cleanup
 - Runs through a macOS LaunchAgent: daily, weekly, monthly or by a cron expression
 - You choose the tasks: dev artifacts, packages, Docker, system caches, browser caches, Trash
-- Dev artifacts modified in the last 30 days are spared (`cleanup.older_than_days`)
+- Dev artifacts of projects changed in the last 30 days are spared (`cleanup.older_than_days`)
 
 ## CLI
 
@@ -161,7 +163,7 @@ cli/src/
   archive.rs            # project archives
   schedule.rs           # LaunchAgent
   config.rs             # ~/.macpurge/config.toml
-  utils/                # sizes, protected paths
+  utils/                # sizes, protected paths, files with secrets
 
 desktop/src-tauri/src/
   lib.rs                # app setup and the list of commands

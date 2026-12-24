@@ -24,26 +24,6 @@ pub enum FileType {
     SwiftBuild,
     DartBuild,
 
-    // Package manager caches
-    NpmCache,
-    CargoCache,
-    HomebrewCache,
-    PipCache,
-    GradleCache,
-    MavenCache,
-
-    // System caches
-    SystemCache,
-    UserCache,
-    BrowserCache,
-
-    // Application remnants
-    AppSupport,
-    AppPreferences,
-    AppCache,
-    LaunchAgent,
-    LaunchDaemon,
-
     // Other
     LogFile,
     TempFile,
@@ -72,20 +52,6 @@ impl FileType {
             FileType::WebBuild => "Next.js / Nuxt build",
             FileType::SwiftBuild => "Swift build",
             FileType::DartBuild => "Dart build",
-            FileType::NpmCache => "npm cache",
-            FileType::CargoCache => "Cargo cache",
-            FileType::HomebrewCache => "Homebrew cache",
-            FileType::PipCache => "pip cache",
-            FileType::GradleCache => "Gradle cache",
-            FileType::MavenCache => "Maven cache",
-            FileType::SystemCache => "System cache",
-            FileType::UserCache => "User cache",
-            FileType::BrowserCache => "Browser cache",
-            FileType::AppSupport => "Application support",
-            FileType::AppPreferences => "Application preferences",
-            FileType::AppCache => "Application cache",
-            FileType::LaunchAgent => "Launch agent",
-            FileType::LaunchDaemon => "Launch daemon",
             FileType::LogFile => "Log file",
             FileType::TempFile => "Temporary file",
             FileType::DsStore => ".DS_Store",
@@ -94,7 +60,7 @@ impl FileType {
     }
 
     /// Whether a build tool or a package manager can recreate this folder.
-    fn is_dev_artifact(&self) -> bool {
+    pub(crate) fn is_dev_artifact(&self) -> bool {
         matches!(
             self,
             FileType::NodeModules
@@ -136,8 +102,9 @@ impl FileType {
             "bundle" if path.parent().is_some_and(|v| v.ends_with("vendor") && beside(v, "Gemfile")) => {
                 FileType::RubyVendor
             }
-            ".gradle" => FileType::GradleBuild,
-            "build" if beside(path, "build.gradle") || beside(path, "build.gradle.kts") => FileType::GradleBuild,
+            // Without a build file next to it this is the Gradle home of the user,
+            // which also holds settings and signing keys.
+            ".gradle" | "build" if beside_gradle_file(path) => FileType::GradleBuild,
             "build" if beside(path, "pubspec.yaml") => FileType::DartBuild,
             ".dart_tool" => FileType::DartBuild,
             "bin" if has_dotnet_project(path) => FileType::DotNetBin,
@@ -223,6 +190,12 @@ fn beside(path: &Path, marker: &str) -> bool {
     path.parent().is_some_and(|p| p.join(marker).exists())
 }
 
+fn beside_gradle_file(path: &Path) -> bool {
+    ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]
+        .iter()
+        .any(|marker| beside(path, marker))
+}
+
 fn is_virtualenv(path: &Path) -> bool {
     path.join("pyvenv.cfg").exists() || path.join("bin/activate").exists()
 }
@@ -237,22 +210,6 @@ fn has_dotnet_project(path: &Path) -> bool {
         })
 }
 
-/// Patterns for dev artifacts to scan
-pub const DEV_ARTIFACT_PATTERNS: &[(&str, FileType)] = &[
-    ("node_modules", FileType::NodeModules),
-    (".venv", FileType::PythonVenv),
-    ("venv", FileType::PythonVenv),
-    ("__pycache__", FileType::PythonCache),
-    ("target", FileType::RustTarget),
-    ("vendor", FileType::GoVendor),
-    (".gradle", FileType::GradleBuild),
-    ("build", FileType::GradleBuild),
-    (".stack-work", FileType::HaskellStackWork),
-    ("_build", FileType::ElixirBuild),
-    ("deps", FileType::ElixirDeps),
-    ("bin", FileType::DotNetBin),
-    ("obj", FileType::DotNetObj),
-];
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,7 +226,7 @@ mod tests {
     #[test]
     fn ordinary_folders_with_artifact_names_are_not_artifacts() {
         let tmp = tempdir().unwrap();
-        for name in ["target", "build", "bin", "obj", "vendor", "deps", "_build", "venv", "dist", ".build"] {
+        for name in ["target", "build", "bin", "obj", "vendor", "deps", "_build", "venv", "dist", ".build", ".gradle"] {
             assert_eq!(FileType::detect_artifact(&folder(tmp.path(), name)), None, "{name}");
         }
     }

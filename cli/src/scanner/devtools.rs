@@ -134,9 +134,9 @@ impl DevToolScanner {
         let derived_data = self.home_dir.join("Library/Developer/Xcode/DerivedData");
         self.add_path_if_exists(&mut cache_paths, &derived_data, "Xcode DerivedData (build artifacts)", "build", true);
 
-        // Archives — old app archives
+        // Archives — released builds and their debug symbols, which cannot be rebuilt
         let archives = self.home_dir.join("Library/Developer/Xcode/Archives");
-        self.add_path_if_exists(&mut cache_paths, &archives, "Xcode Archives", "archives", true);
+        self.add_path_if_exists(&mut cache_paths, &archives, "Xcode Archives", "archives", false);
 
         // iOS DeviceSupport — debug symbols for connected devices
         let ios_support = self.home_dir.join("Library/Developer/Xcode/iOS DeviceSupport");
@@ -146,9 +146,10 @@ impl DevToolScanner {
         let watch_support = self.home_dir.join("Library/Developer/Xcode/watchOS DeviceSupport");
         self.add_path_if_exists(&mut cache_paths, &watch_support, "watchOS DeviceSupport", "device_support", true);
 
-        // CoreSimulator Devices — simulator data
+        // CoreSimulator Devices — simulator data. Xcode keeps a register of them, so
+        // they are better removed with its own tool.
         let sim_devices = self.home_dir.join("Library/Developer/CoreSimulator/Devices");
-        self.add_path_if_exists(&mut cache_paths, &sim_devices, "Simulator Devices", "simulators", true);
+        self.add_path_if_exists(&mut cache_paths, &sim_devices, "Simulators and their data", "simulators", false);
 
         // CoreSimulator Caches
         let sim_caches = self.home_dir.join("Library/Developer/CoreSimulator/Caches");
@@ -179,7 +180,7 @@ impl DevToolScanner {
 
         // AVD (Android Virtual Devices)
         let avd = self.home_dir.join(".android/avd");
-        self.add_path_if_exists(&mut cache_paths, &avd, "Android Virtual Devices (AVD)", "avd", true);
+        self.add_path_if_exists(&mut cache_paths, &avd, "Android emulators (AVD)", "avd", false);
 
         // Gradle caches
         let gradle_caches = self.home_dir.join(".gradle/caches");

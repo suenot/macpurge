@@ -1,12 +1,11 @@
 use anyhow::Result;
 use indicatif::{ProgressBar, ProgressStyle};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use walkdir::WalkDir;
+use std::time::{SystemTime, UNIX_EPOCH};
+use walkdir::{DirEntry, WalkDir};
 
 use super::file_types::FileType;
 
@@ -17,6 +16,9 @@ pub struct ScannedEntry {
     pub file_type: FileType,
     pub size_bytes: u64,
     pub file_count: u64,
+    /// When the artifact or the project around it last changed (unix seconds).
+    /// The date of the folder alone says little: a build writes deep inside
+    /// `target`, and `node_modules` of a project in daily use may be a year old.
     pub last_modified: Option<i64>,
 }
 
@@ -98,7 +100,6 @@ impl DirectoryScanner {
     /// Scan a directory for dev artifacts
     pub fn scan(&self, root: &Path) -> Result<ScanResult> {
         let start = std::time::Instant::now();
-        let mut entries = Vec::new();
 
         let progress = if self.options.show_progress {
             let pb = ProgressBar::new_spinner();
@@ -113,104 +114,45 @@ impl DirectoryScanner {
             None
         };
 
-        let patterns = if self.options.dev_mode {
-            super::file_types::DEV_ARTIFACT_PATTERNS.to_vec()
-        } else {
-            vec![
-                ("node_modules", FileType::NodeModules),
-                (".venv", FileType::PythonVenv),
-                ("venv", FileType::PythonVenv),
-                ("target", FileType::RustTarget),
-            ]
-        };
-
-        let mut walker = WalkDir::new(root).follow_links(false);
-
-        if let Some(max_depth) = self.options.max_depth {
-            walker = walker.max_depth(max_depth);
-        }
-
-        let scanned_count = Arc::new(AtomicU64::new(0));
-        let mut skip_prefixes: Vec<PathBuf> = Vec::new();
-
-        // Pre-expanded global exclude list, captured once and checked per entry
-        // so excluded folders are never descended into nor reported.
-        let excluded = self.options.excluded.clone();
-
-        for entry in walker.into_iter().filter_entry(|e| {
-            // Prune globally-excluded directories (and anything nested under them).
-            if crate::config::is_path_excluded(e.path(), &excluded) {
-                return false;
-            }
-            let name = e.file_name().to_string_lossy();
-            // Skip hidden directories unless include_hidden (but allow .venv, .next, .nuxt, .gradle)
-            // The scan root itself is always walked: it may be "." or a hidden folder.
-            if !self.options.include_hidden && e.depth() > 0 && name.starts_with('.') {
-                // Allow certain dotfiles that are dev artifacts
-                let allowed = [".venv", ".next", ".nuxt", ".gradle"];
-                if !allowed.contains(&name.as_ref()) {
-                    return false;
+        let mut found: Vec<(PathBuf, FileType)> = Vec::new();
+        let mut scanned_count = 0u64;
+        let mut walker = self.walk(root).into_iter().filter_entry(|e| self.is_walked(e));
+        while let Some(entry) = walker.next() {
+            let Ok(entry) = entry else { continue };
+            if let Some(pb) = &progress {
+                scanned_count += 1;
+                if scanned_count.is_multiple_of(100) {
+                    pb.set_message(format!("Scanned {} items...", scanned_count));
                 }
             }
-            true
-        }) {
-            let entry = match entry {
-                Ok(e) => e,
-                Err(_) => continue,
-            };
-
-            let name = entry.file_name().to_string_lossy();
-            let path = entry.path();
-
-            // Skip if this path is inside an already-found artifact directory
-            if skip_prefixes.iter().any(|prefix| path.starts_with(prefix)) {
+            if !entry.file_type().is_dir() {
                 continue;
             }
-
-            if let Some(pb) = &progress {
-                let count = scanned_count.fetch_add(1, Ordering::Relaxed);
-                if count.is_multiple_of(100) {
-                    pb.set_message(format!("Scanned {} items...", count));
-                }
-            }
-
-            for (pattern, file_type) in &patterns {
-                if name == *pattern && entry.file_type().is_dir() {
-                    let detected_type = FileType::detect(path);
-                    let actual_type = if detected_type != FileType::Unknown {
-                        detected_type
-                    } else {
-                        file_type.clone()
-                    };
-
-                    let (size, count) = calculate_dir_size(path);
-
-                    if let Some(min_size) = self.options.min_size {
-                        if size < min_size {
-                            continue;
-                        }
-                    }
-
-                    let last_modified = fs::metadata(path)
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs() as i64);
-
-                    entries.push(ScannedEntry {
-                        path: path.to_path_buf(),
-                        file_type: actual_type,
-                        size_bytes: size,
-                        file_count: count,
-                        last_modified,
-                    });
-
-                    // Skip processing contents of this directory
-                    skip_prefixes.push(path.to_path_buf());
-                    break;
-                }
+            if let Some(file_type) = FileType::detect_artifact(entry.path()) {
+                walker.skip_current_dir();
+                found.push((entry.into_path(), file_type));
             }
         }
+
+        let changes = self.project_changes(root, &found);
+        let entries = found
+            .into_iter()
+            .filter(|(_, file_type)| self.options.dev_mode || is_common_artifact(file_type))
+            .filter_map(|(path, file_type)| {
+                let stats = dir_stats(&path);
+                if self.options.min_size.is_some_and(|min| stats.size < min) {
+                    return None;
+                }
+                let project_change = changes.get(&project_of(&path, root)).copied();
+                Some(ScannedEntry {
+                    path,
+                    file_type,
+                    size_bytes: stats.size,
+                    file_count: stats.files,
+                    last_modified: stats.last_modified.max(project_change),
+                })
+            })
+            .collect();
 
         if let Some(pb) = progress {
             pb.finish_with_message("Scan complete");
@@ -218,23 +160,127 @@ impl DirectoryScanner {
 
         Ok(ScanResult::new(root.to_path_buf(), entries, start.elapsed().as_millis() as u64))
     }
+
+    fn walk(&self, root: &Path) -> WalkDir {
+        let walker = WalkDir::new(root).follow_links(false);
+        match self.options.max_depth {
+            Some(max_depth) => walker.max_depth(max_depth),
+            None => walker,
+        }
+    }
+
+    /// Whether the walk visits this entry. The scan root itself is always walked:
+    /// it may be "." or a hidden folder.
+    fn is_walked(&self, entry: &DirEntry) -> bool {
+        if crate::config::is_path_excluded(entry.path(), &self.options.excluded) {
+            return false;
+        }
+        if entry.depth() == 0 {
+            return true;
+        }
+        // Applications ship their own `node_modules` and cannot run without them.
+        if entry.file_type().is_dir() && crate::utils::is_application_area(entry.path()) {
+            return false;
+        }
+        self.options.include_hidden
+            || !entry.file_name().to_string_lossy().starts_with('.')
+            || FileType::detect(entry.path()).is_dev_artifact()
+    }
+
+    /// The last change of a source file in each project that owns one of the
+    /// `artifacts`. Every folder is walked once, however deep projects nest.
+    fn project_changes(&self, root: &Path, artifacts: &[(PathBuf, FileType)]) -> HashMap<PathBuf, i64> {
+        let artifact_dirs: HashSet<&Path> = artifacts.iter().map(|(p, _)| p.as_path()).collect();
+        let projects: HashSet<PathBuf> = artifacts.iter().map(|(p, _)| project_of(p, root)).collect();
+        let outermost = projects.iter().filter(|p| !p.ancestors().skip(1).any(|a| projects.contains(a)));
+
+        let mut changes: HashMap<PathBuf, i64> = HashMap::new();
+        for project in outermost {
+            let files = self
+                .walk(project)
+                .into_iter()
+                .filter_entry(|e| self.is_walked(e) && !artifact_dirs.contains(e.path()))
+                .flatten()
+                .filter(|e| e.file_type().is_file());
+            for file in files {
+                let Some(changed) = file.metadata().ok().and_then(|m| modified_secs(&m)) else { continue };
+                for owner in file.path().ancestors().skip(1).take(file.depth()) {
+                    if projects.contains(owner) {
+                        let latest = changes.entry(owner.to_path_buf()).or_insert(changed);
+                        *latest = changed.max(*latest);
+                    }
+                }
+            }
+        }
+        changes
+    }
+}
+
+/// The artifacts that a scan without the dev mode reports.
+fn is_common_artifact(file_type: &FileType) -> bool {
+    matches!(
+        file_type,
+        FileType::NodeModules | FileType::PythonVenv | FileType::RustTarget | FileType::MavenTarget
+    )
+}
+
+/// The project an artifact belongs to: the git repository around it, or the folder
+/// that holds the artifact when there is none inside the scanned directory.
+fn project_of(artifact: &Path, root: &Path) -> PathBuf {
+    let parent = artifact.parent().unwrap_or(artifact);
+    parent
+        .ancestors()
+        .take_while(|dir| dir.starts_with(root))
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(parent)
+        .to_path_buf()
+}
+
+fn modified_secs(metadata: &fs::Metadata) -> Option<i64> {
+    let modified: SystemTime = metadata.modified().ok()?;
+    Some(modified.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
+}
+
+struct DirStats {
+    size: u64,
+    files: u64,
+    /// The latest date of the folder itself and the files in it.
+    last_modified: Option<i64>,
+}
+
+fn dir_stats(path: &Path) -> DirStats {
+    let mut stats = DirStats {
+        size: 0,
+        files: 0,
+        last_modified: fs::metadata(path).ok().and_then(|m| modified_secs(&m)),
+    };
+    for entry in WalkDir::new(path).into_iter().flatten().filter(|e| e.file_type().is_file()) {
+        if let Ok(metadata) = entry.metadata() {
+            stats.size += metadata.len();
+            stats.files += 1;
+            stats.last_modified = stats.last_modified.max(modified_secs(&metadata));
+        }
+    }
+    stats
 }
 
 /// Calculate the total size of a directory
 pub fn calculate_dir_size(path: &Path) -> (u64, u64) {
-    let mut total_size = 0u64;
-    let mut file_count = 0u64;
+    let stats = dir_stats(path);
+    (stats.size, stats.files)
+}
 
-    for entry in WalkDir::new(path).into_iter().filter_map(|e| e.ok()) {
-        if entry.file_type().is_file() {
-            if let Ok(metadata) = entry.metadata() {
-                total_size += metadata.len();
-                file_count += 1;
-            }
-        }
+fn size_on_disk(metadata: &fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // blocks are 512-byte blocks on Unix
+        metadata.blocks() * 512
     }
-
-    (total_size, file_count)
+    #[cfg(not(unix))]
+    {
+        metadata.len()
+    }
 }
 
 /// Calculate the actual disk usage (not logical size) of a directory.
@@ -246,16 +292,7 @@ pub fn calculate_dir_size_on_disk(path: &Path) -> (u64, u64) {
     for entry in WalkDir::new(path).into_iter().filter_map(|e| e.ok()) {
         if entry.file_type().is_file() {
             if let Ok(metadata) = entry.metadata() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    // blocks are 512-byte blocks on Unix
-                    total_size += metadata.blocks() * 512;
-                }
-                #[cfg(not(unix))]
-                {
-                    total_size += metadata.len();
-                }
+                total_size += size_on_disk(&metadata);
                 file_count += 1;
             }
         }
@@ -264,12 +301,14 @@ pub fn calculate_dir_size_on_disk(path: &Path) -> (u64, u64) {
     (total_size, file_count)
 }
 
-/// Get the size of a single file or directory
+/// Space that a single file or directory takes on disk, and that deleting it frees.
+/// A sparse file like Docker.raw claims the maximum size of the virtual disk (can be
+/// ~1 TB) as its length.
 pub fn get_size(path: &Path) -> u64 {
     if path.is_file() {
-        fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+        fs::metadata(path).map(|m| m.len().min(size_on_disk(&m))).unwrap_or(0)
     } else if path.is_dir() {
-        calculate_dir_size(path).0
+        calculate_dir_size_on_disk(path).0
     } else {
         0
     }
@@ -286,6 +325,87 @@ mod tests {
         fs::write(dir.path().join("a"), [0u8; 100]).unwrap();
         fs::write(dir.path().join("sub/b"), [0u8; 23]).unwrap();
         assert_eq!(calculate_dir_size(dir.path()), (123, 2));
+    }
+
+    fn put(path: PathBuf, days_old: u64) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "x").unwrap();
+        let date = SystemTime::now() - std::time::Duration::from_secs(days_old * 86_400);
+        fs::File::open(&path).unwrap().set_modified(date).unwrap();
+    }
+
+    /// Paths of the artifacts found under `root` with their age in days.
+    fn found(root: &Path, options: ScanOptions) -> Vec<(String, i64)> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let mut found: Vec<_> = DirectoryScanner::new(options)
+            .scan(root)
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| {
+                let path = e.path.strip_prefix(root).unwrap().display().to_string();
+                (path, (now - e.last_modified.unwrap()) / 86_400)
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn dev() -> ScanOptions {
+        ScanOptions { dev_mode: true, ..Default::default() }
+    }
+
+    #[test]
+    fn only_folders_that_a_tool_can_recreate_are_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for file in [
+            // Hand-written folders that share a name with build output.
+            "notes/build/plan.txt", "tools/bin/run.sh", "legal/vendor/contract.pdf", "game/target/x",
+            // Real artifacts, hidden ones included.
+            "web/package.json", "web/.next/x", "web/node_modules/a/x", "web/node_modules/a/node_modules/x",
+            "swift/Package.swift", "swift/.build/x", "py/.pytest_cache/x", "hs/.stack-work/x",
+            "dart/pubspec.yaml", "dart/.dart_tool/x", "ruby/Gemfile", "ruby/vendor/bundle/x", "ruby/vendor/own.rb",
+            // Not walked: hidden folders and applications.
+            ".cache/web/node_modules/x", "Some.app/Contents/node_modules/x",
+        ] {
+            put(root.join(file), 0);
+        }
+        let paths = |options| found(root, options).into_iter().map(|(p, _)| p).collect::<Vec<_>>();
+        assert_eq!(
+            paths(dev()),
+            [
+                "dart/.dart_tool", "hs/.stack-work", "py/.pytest_cache", "ruby/vendor/bundle",
+                "swift/.build", "web/.next", "web/node_modules",
+            ]
+        );
+        assert_eq!(paths(ScanOptions::default()), ["web/node_modules"]);
+        assert!(paths(ScanOptions { include_hidden: true, ..dev() }).contains(&".cache/web/node_modules".into()));
+        assert!(paths(ScanOptions { excluded: vec![root.join("web")], ..dev() }).iter().all(|p| !p.starts_with("web")));
+    }
+
+    #[test]
+    fn age_is_the_last_change_of_the_project_or_the_artifact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        put(root.join("idle/package.json"), 90);
+        put(root.join("idle/src/deep/main.js"), 80);
+        put(root.join("idle/node_modules/a/x"), 95);
+        put(root.join("used/package.json"), 90);
+        put(root.join("used/src/deep/main.js"), 2);
+        put(root.join("used/node_modules/a/x"), 95);
+        put(root.join("built/Cargo.toml"), 90);
+        put(root.join("built/target/debug/deps/x"), 3);
+        // A repository counts as one project.
+        fs::create_dir_all(root.join("mono/.git")).unwrap();
+        put(root.join("mono/a/node_modules/x"), 95);
+        put(root.join("mono/b/main.js"), 5);
+        for dir in ["idle/node_modules", "used/node_modules", "built/target", "mono/a/node_modules"] {
+            let date = SystemTime::now() - std::time::Duration::from_secs(95 * 86_400);
+            fs::File::open(root.join(dir)).unwrap().set_modified(date).unwrap();
+        }
+        let expected = [("built/target", 3), ("idle/node_modules", 80), ("mono/a/node_modules", 5), ("used/node_modules", 2)];
+        assert_eq!(found(root, dev()), expected.map(|(p, d)| (p.to_string(), d)));
     }
 
     #[test]
