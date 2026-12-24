@@ -1,6 +1,5 @@
 use anyhow::Result;
 use indicatif::{ProgressBar, ProgressStyle};
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -39,6 +38,22 @@ pub struct ScanResult {
 }
 
 impl ScanResult {
+    /// Build a result with totals and the per-type index computed from `entries`.
+    pub fn new(root_path: PathBuf, entries: Vec<ScannedEntry>, scan_duration_ms: u64) -> Self {
+        let mut by_type: HashMap<String, Vec<ScannedEntry>> = HashMap::new();
+        for entry in &entries {
+            by_type.entry(entry.file_type.display_name().to_string()).or_default().push(entry.clone());
+        }
+        Self {
+            root_path,
+            total_size: entries.iter().map(|e| e.size_bytes).sum(),
+            total_files: entries.iter().map(|e| e.file_count).sum(),
+            entries,
+            scan_duration_ms,
+            by_type,
+        }
+    }
+
     pub fn total_size_human(&self) -> String {
         crate::utils::format_size(self.total_size)
     }
@@ -46,7 +61,7 @@ impl ScanResult {
     /// Get entries sorted by size (largest first)
     pub fn sorted_by_size(&self) -> Vec<&ScannedEntry> {
         let mut entries: Vec<&ScannedEntry> = self.entries.iter().collect();
-        entries.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+        entries.sort_by_key(|e| std::cmp::Reverse(e.size_bytes));
         entries
     }
 
@@ -84,7 +99,6 @@ impl DirectoryScanner {
     pub fn scan(&self, root: &Path) -> Result<ScanResult> {
         let start = std::time::Instant::now();
         let mut entries = Vec::new();
-        let mut by_type: HashMap<String, Vec<ScannedEntry>> = HashMap::new();
 
         let progress = if self.options.show_progress {
             let pb = ProgressBar::new_spinner();
@@ -130,7 +144,8 @@ impl DirectoryScanner {
             }
             let name = e.file_name().to_string_lossy();
             // Skip hidden directories unless include_hidden (but allow .venv, .next, .nuxt, .gradle)
-            if !self.options.include_hidden && name.starts_with('.') {
+            // The scan root itself is always walked: it may be "." or a hidden folder.
+            if !self.options.include_hidden && e.depth() > 0 && name.starts_with('.') {
                 // Allow certain dotfiles that are dev artifacts
                 let allowed = [".venv", ".next", ".nuxt", ".gradle"];
                 if !allowed.contains(&name.as_ref()) {
@@ -154,7 +169,7 @@ impl DirectoryScanner {
 
             if let Some(pb) = &progress {
                 let count = scanned_count.fetch_add(1, Ordering::Relaxed);
-                if count % 100 == 0 {
+                if count.is_multiple_of(100) {
                     pb.set_message(format!("Scanned {} items...", count));
                 }
             }
@@ -182,20 +197,13 @@ impl DirectoryScanner {
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                         .map(|d| d.as_secs() as i64);
 
-                    let scanned = ScannedEntry {
+                    entries.push(ScannedEntry {
                         path: path.to_path_buf(),
-                        file_type: actual_type.clone(),
+                        file_type: actual_type,
                         size_bytes: size,
                         file_count: count,
                         last_modified,
-                    };
-
-                    by_type
-                        .entry(actual_type.display_name().to_string())
-                        .or_default()
-                        .push(scanned.clone());
-
-                    entries.push(scanned);
+                    });
 
                     // Skip processing contents of this directory
                     skip_prefixes.push(path.to_path_buf());
@@ -208,25 +216,7 @@ impl DirectoryScanner {
             pb.finish_with_message("Scan complete");
         }
 
-        let total_size: u64 = entries.iter().map(|e| e.size_bytes).sum();
-        let total_files: u64 = entries.iter().map(|e| e.file_count).sum();
-
-        Ok(ScanResult {
-            root_path: root.to_path_buf(),
-            entries,
-            total_size,
-            total_files,
-            scan_duration_ms: start.elapsed().as_millis() as u64,
-            by_type,
-        })
-    }
-
-    /// Scan multiple directories in parallel
-    pub fn scan_multiple(&self, roots: &[PathBuf]) -> Result<Vec<ScanResult>> {
-        roots
-            .par_iter()
-            .map(|root| self.scan(root))
-            .collect()
+        Ok(ScanResult::new(root.to_path_buf(), entries, start.elapsed().as_millis() as u64))
     }
 }
 
@@ -285,33 +275,35 @@ pub fn get_size(path: &Path) -> u64 {
     }
 }
 
-/// Find all directories matching a pattern
-pub fn find_directories(root: &Path, pattern: &str) -> Vec<PathBuf> {
-    let mut results = Vec::new();
-
-    for entry in WalkDir::new(root)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_dir())
-    {
-        if entry.file_name().to_string_lossy() == pattern {
-            results.push(entry.path().to_path_buf());
-        }
-    }
-
-    results
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::env;
 
     #[test]
-    fn test_calculate_dir_size() {
-        let temp_dir = env::temp_dir();
-        let (size, _) = calculate_dir_size(&temp_dir);
-        // Just check it doesn't panic
-        assert!(size >= 0);
+    fn dir_size_counts_bytes_and_files() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        fs::write(dir.path().join("a"), [0u8; 100]).unwrap();
+        fs::write(dir.path().join("sub/b"), [0u8; 23]).unwrap();
+        assert_eq!(calculate_dir_size(dir.path()), (123, 2));
+    }
+
+    #[test]
+    fn result_totals_and_index_come_from_the_entries() {
+        let entry = |name: &str, file_type, size_bytes| ScannedEntry {
+            path: name.into(),
+            file_type,
+            size_bytes,
+            file_count: 2,
+            last_modified: None,
+        };
+        let r = ScanResult::new(
+            "/code".into(),
+            vec![entry("a", FileType::NodeModules, 10), entry("b", FileType::NodeModules, 5), entry("c", FileType::RustTarget, 1)],
+            7,
+        );
+        assert_eq!((r.total_size, r.total_files), (16, 6));
+        assert_eq!(r.by_type[FileType::NodeModules.display_name()].len(), 2);
+        assert_eq!(r.by_type[FileType::RustTarget.display_name()].len(), 1);
     }
 }

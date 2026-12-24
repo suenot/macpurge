@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Code2, Trash2, RefreshCw, Filter, Check, AlertCircle, Square, Loader2, Play } from 'lucide-react';
+import { Code2, Trash2, RefreshCw, Filter, Check, AlertCircle, Square, Loader2 } from 'lucide-react';
 import Link from 'next/link';
 import { clsx } from 'clsx';
 import {
@@ -174,7 +174,7 @@ export default function DevPage() {
       // the UI doesn't stay stuck "Cleaning in progress...". Guarded against
       // double-counting by only filling in when the completion event hasn't
       // already done so.
-      const result = await cleanArtifacts(paths, false);
+      const result = await cleanArtifacts(paths);
       setIsCleaning((stillCleaning) => {
         if (stillCleaning) {
           setCurrentlyDeleting(null);

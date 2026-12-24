@@ -144,17 +144,11 @@ pub fn build_usage_tree(
     // excluded directory also satisfies `is_path_excluded`, the entire excluded
     // subtree is skipped and never rolled into any parent's size/count.
     let excluded = &opts.excluded;
-    let mut iter = walker.into_iter();
-    loop {
-        let next = match iter.next() {
-            Some(item) => item,
-            None => break,
-        };
-
+    for next in walker {
         scanned_items += 1;
 
         // Cancellation check every ~1024 entries.
-        if scanned_items % 1024 == 0 {
+        if scanned_items.is_multiple_of(1024) {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
@@ -227,7 +221,7 @@ pub fn build_usage_tree(
             dir_size.remove(&path);
             dir_count.remove(&path);
             let mut children = dir_children.remove(&path).unwrap_or_default();
-            children.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+            children.sort_by_key(|c| std::cmp::Reverse(c.size_bytes));
 
             let node = UsageNode {
                 name: basename(&path),
@@ -390,7 +384,7 @@ impl UsageNode {
         // Children are kept sorted desc by size in the full tree; sort defensively
         // in case this is called on a hand-built node.
         let mut sorted: Vec<&UsageNode> = self.children.iter().collect();
-        sorted.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+        sorted.sort_by_key(|c| std::cmp::Reverse(c.size_bytes));
 
         let mut kept: Vec<UsageNode> = Vec::new();
         let mut folded_bytes: u64 = 0;

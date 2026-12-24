@@ -5,10 +5,16 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Command;
 
-use crate::cleaners::{CleanOptions, CleanResult};
+use crate::clean::CleanResult;
 use crate::config::{self, ScheduleTasks};
+use crate::ops::{self, DevFilter};
+use crate::scanner::SystemCacheType;
 
 const LAUNCH_AGENT_LABEL: &str = "com.macpurge.scheduled-cleanup";
+
+/// Nobody watches a scheduled run, so without `cleanup.older_than_days` it still
+/// spares the artifacts of projects touched in the last month.
+const DEFAULT_DEV_AGE_DAYS: u32 = 30;
 
 /// Status of the scheduled cleanup
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,7 +26,6 @@ pub struct ScheduleStatus {
     pub is_loaded: bool,
     pub tasks: ScheduleTasks,
     pub last_run: Option<String>,
-    pub next_run: Option<String>,
 }
 
 /// Result of running scheduled tasks
@@ -76,19 +81,13 @@ pub fn generate_plist(cron: &str, macpurge_path: &str) -> String {
 fn cron_to_calendar_interval(cron: &str) -> String {
     match cron.to_lowercase().as_str() {
         "daily" => {
-            format!(
-                "    <key>StartCalendarInterval</key>\n    <dict>\n        <key>Hour</key>\n        <integer>3</integer>\n        <key>Minute</key>\n        <integer>0</integer>\n    </dict>"
-            )
+            "    <key>StartCalendarInterval</key>\n    <dict>\n        <key>Hour</key>\n        <integer>3</integer>\n        <key>Minute</key>\n        <integer>0</integer>\n    </dict>".to_string()
         }
         "weekly" => {
-            format!(
-                "    <key>StartCalendarInterval</key>\n    <dict>\n        <key>Weekday</key>\n        <integer>0</integer>\n        <key>Hour</key>\n        <integer>3</integer>\n        <key>Minute</key>\n        <integer>0</integer>\n    </dict>"
-            )
+            "    <key>StartCalendarInterval</key>\n    <dict>\n        <key>Weekday</key>\n        <integer>0</integer>\n        <key>Hour</key>\n        <integer>3</integer>\n        <key>Minute</key>\n        <integer>0</integer>\n    </dict>".to_string()
         }
         "monthly" => {
-            format!(
-                "    <key>StartCalendarInterval</key>\n    <dict>\n        <key>Day</key>\n        <integer>1</integer>\n        <key>Hour</key>\n        <integer>3</integer>\n        <key>Minute</key>\n        <integer>0</integer>\n    </dict>"
-            )
+            "    <key>StartCalendarInterval</key>\n    <dict>\n        <key>Day</key>\n        <integer>1</integer>\n        <key>Hour</key>\n        <integer>3</integer>\n        <key>Minute</key>\n        <integer>0</integer>\n    </dict>".to_string()
         }
         _ => {
             // Try to parse "M H * * *" (minute, hour)
@@ -102,9 +101,7 @@ fn cron_to_calendar_interval(cron: &str) -> String {
                 )
             } else {
                 // Default: daily at 3am
-                format!(
-                    "    <key>StartCalendarInterval</key>\n    <dict>\n        <key>Hour</key>\n        <integer>3</integer>\n        <key>Minute</key>\n        <integer>0</integer>\n    </dict>"
-                )
+                "    <key>StartCalendarInterval</key>\n    <dict>\n        <key>Hour</key>\n        <integer>3</integer>\n        <key>Minute</key>\n        <integer>0</integer>\n    </dict>".to_string()
             }
         }
     }
@@ -213,7 +210,6 @@ pub fn get_schedule_status() -> Result<ScheduleStatus> {
         is_loaded,
         tasks: schedule.tasks,
         last_run,
-        next_run: None, // Would require parsing CalendarInterval — skip for now
     })
 }
 
@@ -225,69 +221,45 @@ pub fn run_scheduled_tasks() -> Result<ScheduleRunResult> {
         .map(|s| s.tasks.clone())
         .unwrap_or_default();
 
-    let options = CleanOptions {
-        dry_run: false,
-        force: true,
-        verbose: false,
-        use_trash: cfg.cleanup.use_trash,
-        ..Default::default()
-    };
-
     let mut total = CleanResult::new();
     let mut tasks_run = Vec::new();
+    // A failed task is reported and does not stop the ones after it.
+    let mut run = |name: &str, task: &dyn Fn() -> Result<CleanResult>| {
+        match task() {
+            Ok(r) => total.merge(r),
+            Err(e) => total.errors.push(format!("{name}: {e:#}")),
+        }
+        tasks_run.push(name.to_string());
+    };
 
     if tasks.clean_dev {
-        let dirs = config::get_project_dirs(&cfg);
-        for dir in dirs {
-            if dir.exists() {
-                if let Ok(r) = crate::cleaners::clean_all_dev_artifacts(&dir, &options) {
-                    total.merge(r);
-                }
+        run("Dev artifacts", &|| {
+            let days = cfg.cleanup.older_than_days.unwrap_or(DEFAULT_DEV_AGE_DAYS);
+            let filter = DevFilter { min_age_days: Some(days.into()), ..Default::default() };
+            let mut paths = Vec::new();
+            for dir in ops::project_dirs()? {
+                paths.extend(ops::scan_dev(&dir, &filter)?.entries.into_iter().map(|e| e.path));
             }
-        }
-        tasks_run.push("Dev artifacts".to_string());
+            Ok(ops::clean_paths(&paths, false))
+        });
     }
-
     if tasks.clean_packages {
-        for cleaner_fn in [
-            crate::cleaners::clean_npm_cache,
-            crate::cleaners::clean_cargo_cache,
-            crate::cleaners::clean_pip_cache,
-            crate::cleaners::clean_homebrew_cache,
-        ] {
-            if let Ok(r) = cleaner_fn(&options) {
-                total.merge(r);
-            }
-        }
-        tasks_run.push("Package caches".to_string());
+        run("Package caches", &|| {
+            let paths: Vec<PathBuf> = ops::package_caches(None)?.into_iter().map(|c| c.path).collect();
+            Ok(ops::clean_paths(&paths, false))
+        });
     }
-
     if tasks.clean_docker {
-        if let Ok(r) = crate::cleaners::clean_docker_dangling(&options) {
-            total.merge(r);
-        }
-        tasks_run.push("Docker".to_string());
+        run("Docker", &|| crate::docker::prune(false));
     }
-
     if tasks.clean_system {
-        if let Ok(r) = crate::cleaners::clean_system_logs(&options) {
-            total.merge(r);
-        }
-        tasks_run.push("System logs".to_string());
+        run("System logs", &|| ops::clean_system(SystemCacheType::SystemLogs, false, None));
     }
-
     if tasks.clean_browsers {
-        if let Ok(r) = crate::cleaners::clean_browser_cache(&options) {
-            total.merge(r);
-        }
-        tasks_run.push("Browser caches".to_string());
+        run("Browser caches", &|| ops::clean_system(SystemCacheType::BrowserCache, false, None));
     }
-
     if tasks.empty_trash {
-        if let Ok(r) = crate::cleaners::clean_trash(&options) {
-            total.merge(r);
-        }
-        tasks_run.push("Trash".to_string());
+        run("Trash", &|| ops::clean_system(SystemCacheType::Trash, false, None));
     }
 
     let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();

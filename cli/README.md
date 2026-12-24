@@ -1,205 +1,119 @@
 # macpurge
 
-CLI tool for cleaning macOS disk space, with special focus on development artifacts and package manager caches.
-
-## Features
-
-- **Scan directories** for cleanable development artifacts
-- **Clean dev artifacts**: node_modules, venv, target/, etc.
-- **Clean package manager caches**: npm, Cargo, Homebrew, pip
-- **Manage applications**: list installed apps, find remnants, uninstall completely
-- **Claude integration**: ask questions and get recommendations
-- **Multiple output formats**: interactive TUI, JSON, Markdown
+Command line tool and terminal UI for cleaning macOS disk space: build artifacts of projects, package manager caches, system caches, developer tools and AI models.
 
 ## Installation
-
-```bash
-cd cli
-cargo build --release
-# Binary will be at target/release/macpurge
-```
-
-Or install directly:
 
 ```bash
 cargo install --git https://github.com/suenot/macpurge macpurge
 ```
 
-## Usage
+Or from the sources: `cd cli && cargo build --release`, the binary is `target/release/macpurge`. The desktop app can install it too: Settings → Command line tool.
 
-### Scanning
+## Terminal UI
+
+Run `macpurge` in a terminal (or `macpurge tui`). Sections: Disk Usage, Projects, Dev Artifacts, Packages, System, Applications, Dev Tools, AI Models, Schedule, Settings.
+
+`j/k` move · `Tab` switch pane · `Space` select · `a` all · `d` delete (asks first) · `D` dry run · `o` reveal in Finder · `/` filter · `r` rescan · `c`/`p`/`A` commit/push/archive (Projects) · `?` help · `q` quit
+
+## Scanning
 
 ```bash
-# Scan current directory
-macpurge scan
-
-# Scan specific directory
-macpurge scan /path/to/dir
-
-# Scan all disks
-macpurge scan --all
-
-# Developer mode (all dev artifacts)
-macpurge scan ~/projects --dev
-
-# Output as JSON
-macpurge scan ~/projects -o json
+macpurge scan [PATH]              # one directory, the current one by default
+macpurge scan ~/projects --dev    # dev artifacts only
+macpurge scan --all               # all user disks
+macpurge scan-dev                 # dev artifacts in the project directories from the config
+macpurge scan-dev --min-size 100MB --older-than 30
+macpurge scan-packages            # npm, cargo, pip, brew...
+macpurge scan-system              # caches, logs, Trash, downloads
+macpurge scan-devtools            # Xcode, Android Studio, Docker, virtual machines
+macpurge scan-ai                  # Ollama, LM Studio, Hugging Face, ComfyUI
+macpurge usage ~/projects --depth 2 --top 10   # size tree
+macpurge disks                    # free space of the disks
 ```
 
-### Cleaning Dev Artifacts
+`scan`, `scan-dev` and `usage` print JSON with `-o json`. The largest `node_modules` folders, for example:
 
 ```bash
-# Clean node_modules
-macpurge clean node-modules ~/projects
-
-# Clean Python virtual environments
-macpurge clean venv ~/projects
-
-# Clean Rust target directories
-macpurge clean rust ~/projects
-
-# Clean all dev artifacts
-macpurge clean all ~/projects
-
-# Dry run (see what would be deleted)
-macpurge clean node-modules ~/projects --dry-run
+macpurge scan ~/projects --dev -o json \
+  | jq '[.scan_results[].entries[] | select(.file_type == "NodeModules")] | sort_by(-.size_bytes) | .[:10]'
 ```
 
-### Cleaning Package Manager Caches
+## Cleaning
+
+Every `clean` command lists what it found and asks before it deletes. `-n`, `--dry-run` shows the list and removes nothing; `-y`, `--yes` skips the question. Files go to the Trash unless `cleanup.use_trash` is `false` in the config.
 
 ```bash
-# Clean npm cache
-macpurge clean npm
-
-# Clean Cargo cache
-macpurge clean cargo
-
-# Clean Homebrew cache
-macpurge clean brew
-
-# Clean pip cache
-macpurge clean pip
+macpurge clean dev                        # project directories from the config
+macpurge clean dev ~/projects --type node-modules --older-than 30
+macpurge clean packages --manager npm     # all managers without --manager
+macpurge clean devtools --tool xcode
+macpurge clean ai --model llama3          # part of the model name, required
+macpurge clean system user_cache          # or browser_cache, system_logs, ios_backups, trash, downloads_old, mail_caches
+macpurge clean docker                     # dangling images and the build cache
+macpurge clean path PATH...               # protected locations are refused
 ```
 
-### Application Management
+## Applications
 
 ```bash
-# List installed applications
 macpurge apps list
-
-# Find remnants of uninstalled apps
-macpurge apps remnants
-
-# Completely uninstall an application
+macpurge apps remnants                    # files of applications that are gone
 macpurge apps uninstall "App Name"
 ```
 
-### Interactive TUI
-
-Run `macpurge` in a terminal (or `macpurge tui`) for a full-screen UI with every section of the desktop app: Disk Usage, Projects, Dev Artifacts, Packages, System, Applications, Dev Tools, AI Models, Recipes, Schedule, Settings.
-
-`j/k` move · `Tab` switch pane · `Space` select · `a` all · `d` move to Trash (asks first) · `D` dry run · `o` reveal in Finder · `/` filter · `r` rescan · `c`/`p`/`A` commit/push/archive (Projects) · `?` help · `q` quit
-
-### Scripting commands
+## Projects
 
 ```bash
-macpurge usage ~/projects --depth 2 --top 10     # size tree
-macpurge projects list | status | commit | push | archive | archives | restore | delete
-macpurge clean-path PATH... [--dry-run]          # to Trash, protected paths refused
-macpurge clean-packages [--manager npm]          # package caches
-macpurge clean-devtools xcode|android|docker|vm
-macpurge clean-ai --tool ollama --model NAME     # --model is required
-macpurge clean-system trash|user_cache|browser_cache|system_logs|...
-macpurge config --archive-dir PATH --exclude PATH
+macpurge projects list                    # sizes and git state
+macpurge projects status [PATH]
+macpurge projects commit PATH             # stage everything, automatic message
+macpurge projects push PATH               # all remotes, or --remote NAME
+macpurge projects archive PATH...         # zip into the archive directory
+macpurge projects archives
+macpurge projects restore NAME
+macpurge projects delete PATH
 ```
 
-### Disk Information
+## Schedule
 
 ```bash
-# Show disk usage
-macpurge disks
+macpurge schedule enable weekly           # daily, weekly, monthly or a cron expression
+macpurge schedule status
+macpurge schedule run-now
+macpurge schedule disable
 ```
 
-### Claude Integration
+## Configuration
 
 ```bash
-# Generate analysis report
-macpurge analyze
-
-# Save report to file
-macpurge analyze -o report.md
-
-# Ask Claude a question
-macpurge ask "what can I clean?"
-macpurge ask "which node_modules are safe to delete?"
+macpurge config --show
+macpurge config --add-dir ~/projects      # --remove-dir
+macpurge config --exclude ~/projects/big  # --unexclude
+macpurge config --archive-dir ~/archive   # --clear-archive-dir
 ```
 
-## Dev Artifacts Supported
+The file is `~/.macpurge/config.toml`; all keys are in the [main README](../README.md#configuration).
 
-| Language | Patterns |
-|----------|----------|
-| Node.js | `node_modules/` |
-| Python | `.venv/`, `venv/`, `__pycache__/` |
-| Rust | `target/` |
-| Go | `vendor/` |
-| Java | `.gradle/`, `build/`, `target/` |
-| Ruby | `vendor/bundle/` |
-| PHP | `vendor/` |
-| .NET | `bin/`, `obj/` |
-| Elixir | `_build/`, `deps/` |
-| Haskell | `.stack-work/` |
+## Dev Artifacts
 
-## Global Caches
-
-The tool can clean these global caches:
-
-- `~/.npm/` - npm cache
-- `~/.cargo/registry/cache/` - Cargo cache
-- `~/Library/Caches/Homebrew/` - Homebrew cache
-- `~/.cache/pip/` - pip cache
-- `~/.gradle/caches/` - Gradle cache
-- `~/.m2/repository/` - Maven cache
-
-## Flags
-
-| Flag | Short | Description |
-|------|-------|-------------|
-| `--dry-run` | `-n` | Show what would be deleted without deleting |
-| `--yes` | `-y` | Skip confirmation prompts |
-| `--verbose` | `-v` | Show detailed output |
-| `--output` | `-o` | Output format (text, json) |
-| `--dev` | `-d` | Enable developer mode (scan all artifacts) |
-| `--all` | | Scan all user disks |
-
-## Examples
-
-### Find the largest node_modules directories
-
-```bash
-macpurge scan ~/projects --dev -o json | jq '.entries | sort_by(.size_bytes) | reverse | .[0:10]'
-```
-
-### Clean all caches at once
-
-```bash
-macpurge clean npm -y
-macpurge clean cargo -y
-macpurge clean brew -y
-macpurge clean pip -y
-```
-
-### Generate report and ask Claude
-
-```bash
-macpurge analyze -o /tmp/report.md
-macpurge ask "Based on my disk usage, what should I prioritize cleaning?"
-```
+| Language | Folders |
+|----------|---------|
+| Node.js | `node_modules`, `.next`, `.nuxt` |
+| Python | `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.tox` |
+| Rust | `target` |
+| Go, PHP | `vendor` |
+| Java, Kotlin | `.gradle`, `build`, `target` |
+| Ruby | `vendor/bundle` |
+| .NET | `bin`, `obj` |
+| Elixir | `_build`, `deps` |
+| Haskell | `.stack-work` |
+| Swift | `.build` |
+| Dart, Flutter | `.dart_tool`, `build` |
 
 ## Requirements
 
-- macOS 10.15+
-- Rust 1.70+ (for building)
-- Claude CLI (optional, for Claude integration)
+macOS 10.15+, a stable Rust toolchain for building.
 
 ## License
 

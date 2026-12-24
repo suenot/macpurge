@@ -14,13 +14,12 @@ pub enum Section {
     Applications,
     DevTools,
     AiModels,
-    Recipes,
     Schedule,
     Settings,
 }
 
 impl Section {
-    pub const ALL: [Section; 11] = [
+    pub const ALL: [Section; 10] = [
         Section::DiskUsage,
         Section::Projects,
         Section::DevArtifacts,
@@ -29,7 +28,6 @@ impl Section {
         Section::Applications,
         Section::DevTools,
         Section::AiModels,
-        Section::Recipes,
         Section::Schedule,
         Section::Settings,
     ];
@@ -44,7 +42,6 @@ impl Section {
             Section::Applications => "Applications",
             Section::DevTools => "Dev Tools",
             Section::AiModels => "AI Models",
-            Section::Recipes => "Recipes",
             Section::Schedule => "Schedule",
             Section::Settings => "Settings",
         }
@@ -54,16 +51,15 @@ impl Section {
         match self {
             Section::DiskUsage => "Enter open · Backspace up · o reveal in Finder",
             Section::Projects => "c commit · p push · A archive",
-            Section::Recipes => "Enter run · D dry-run",
             Section::Schedule => "Enter enable / disable",
             Section::Settings => "edit with `macpurge config`",
-            _ => "Space select · a all · d trash · D dry-run",
+            _ => "Space select · a all · d clean · D dry-run",
         }
     }
 
-    /// Sections whose items can be moved to the Trash.
+    /// Sections whose items can be cleaned.
     pub fn deletable(self) -> bool {
-        !matches!(self, Section::Recipes | Section::Schedule | Section::Settings)
+        !matches!(self, Section::Schedule | Section::Settings)
     }
 }
 
@@ -76,7 +72,6 @@ pub struct Item {
     pub size: u64,
     pub is_dir: bool,
     pub selected: bool,
-    pub id: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -174,9 +169,8 @@ pub enum Mode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirm {
-    Trash { paths: Vec<PathBuf>, size: u64 },
+    Clean { paths: Vec<PathBuf>, size: u64 },
     Archive { path: PathBuf },
-    Recipe { id: String },
 }
 
 /// Side effects the event loop must perform; the model itself never does IO.
@@ -185,7 +179,6 @@ pub enum Cmd {
     Quit,
     Load(Section),
     Clean { paths: Vec<PathBuf>, dry_run: bool },
-    RunRecipe { id: String, dry_run: bool },
     ToggleSchedule,
     Commit(PathBuf),
     Push(PathBuf),
@@ -293,9 +286,8 @@ impl App {
                 KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
                     self.mode = Mode::Normal;
                     match c {
-                        Confirm::Trash { paths, .. } => vec![Cmd::Clean { paths, dry_run: false }],
+                        Confirm::Clean { paths, .. } => vec![Cmd::Clean { paths, dry_run: false }],
                         Confirm::Archive { path } => vec![Cmd::Archive(path)],
-                        Confirm::Recipe { id } => vec![Cmd::RunRecipe { id, dry_run: false }],
                     }
                 }
                 _ => {
@@ -428,7 +420,7 @@ impl App {
         if dry {
             return vec![Cmd::Clean { paths, dry_run: true }];
         }
-        self.mode = Mode::Confirm(Confirm::Trash { paths, size });
+        self.mode = Mode::Confirm(Confirm::Clean { paths, size });
         vec![]
     }
 
@@ -446,12 +438,6 @@ impl App {
                             return vec![Cmd::OpenUsage(p)];
                         }
                     }
-                }
-                vec![]
-            }
-            Section::Recipes => {
-                if let Some(id) = self.list().and_then(|l| l.current()).and_then(|i| i.id.clone()) {
-                    self.mode = Mode::Confirm(Confirm::Recipe { id });
                 }
                 vec![]
             }
@@ -523,7 +509,7 @@ mod tests {
         app.set_items(Section::Packages, vec![item("npm", 100)]);
         assert!(app.on_key(key(KeyCode::Char(' '))).is_empty());
         assert!(app.on_key(key(KeyCode::Char('d'))).is_empty());
-        assert!(matches!(app.mode, Mode::Confirm(Confirm::Trash { size: 100, .. })));
+        assert!(matches!(app.mode, Mode::Confirm(Confirm::Clean { size: 100, .. })));
         let cmds = app.on_key(key(KeyCode::Char('y')));
         assert_eq!(cmds, vec![Cmd::Clean { paths: vec![PathBuf::from("/tmp/npm")], dry_run: false }]);
     }

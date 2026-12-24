@@ -4,7 +4,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Main configuration structure
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -56,10 +56,6 @@ pub struct ScanConfig {
     /// Minimum size in bytes to report
     #[serde(default)]
     pub min_size_bytes: Option<u64>,
-
-    /// Artifact types to scan for
-    #[serde(default = "default_artifact_types")]
-    pub artifact_types: Vec<String>,
 }
 
 impl Default for ScanConfig {
@@ -68,28 +64,12 @@ impl Default for ScanConfig {
             max_depth: default_max_depth(),
             include_hidden: false,
             min_size_bytes: None,
-            artifact_types: default_artifact_types(),
         }
     }
 }
 
 fn default_max_depth() -> usize {
     10
-}
-
-fn default_artifact_types() -> Vec<String> {
-    vec![
-        "node_modules".to_string(),
-        "target".to_string(),
-        ".venv".to_string(),
-        "venv".to_string(),
-        "__pycache__".to_string(),
-        ".next".to_string(),
-        ".nuxt".to_string(),
-        "dist".to_string(),
-        ".gradle".to_string(),
-        "build".to_string(),
-    ]
 }
 
 /// Cleanup-related configuration
@@ -103,11 +83,7 @@ pub struct CleanupConfig {
     #[serde(default = "default_true")]
     pub use_trash: bool,
 
-    /// Keep a log of all deletions
-    #[serde(default = "default_true")]
-    pub log_deletions: bool,
-
-    /// Only delete artifacts older than N days
+    /// Scheduled cleanup spares dev artifacts modified in the last N days (30 when unset)
     #[serde(default)]
     pub older_than_days: Option<u32>,
 }
@@ -117,7 +93,6 @@ impl Default for CleanupConfig {
         Self {
             confirm_before_delete: true,
             use_trash: true,
-            log_deletions: true,
             older_than_days: None,
         }
     }
@@ -205,11 +180,6 @@ pub fn get_config_path() -> Result<PathBuf> {
     Ok(get_config_dir()?.join("config.toml"))
 }
 
-/// Get the path to the history log file
-pub fn get_history_path() -> Result<PathBuf> {
-    Ok(get_config_dir()?.join("history.log"))
-}
-
 /// Get the path to the schedule log file
 pub fn get_schedule_log_path() -> Result<PathBuf> {
     Ok(get_config_dir()?.join("schedule.log"))
@@ -261,25 +231,21 @@ pub fn init_config() -> Result<Config> {
 }
 
 /// Expand tilde in paths to full home directory path
-pub fn expand_path(path: &PathBuf) -> PathBuf {
-    if let Some(path_str) = path.to_str() {
-        if path_str.starts_with("~/") {
-            if let Some(home) = dirs::home_dir() {
-                return home.join(&path_str[2..]);
-            }
-        }
+pub fn expand_path(path: &Path) -> PathBuf {
+    match (path.strip_prefix("~"), dirs::home_dir()) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path.to_path_buf(),
     }
-    path.clone()
 }
 
 /// Get expanded project directories from config
 pub fn get_project_dirs(config: &Config) -> Vec<PathBuf> {
-    config.project_dirs.iter().map(expand_path).collect()
+    config.project_dirs.iter().map(|d| expand_path(d)).collect()
 }
 
 /// Get the expanded global exclude list (folders that must never be scanned).
 pub fn get_excluded_dirs(config: &Config) -> Vec<PathBuf> {
-    config.excluded_dirs.iter().map(expand_path).collect()
+    config.excluded_dirs.iter().map(|d| expand_path(d)).collect()
 }
 
 /// Returns true if `path` is equal to, or nested inside, any excluded directory.

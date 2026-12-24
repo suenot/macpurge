@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { BrainCircuit, Boxes, Box, Cloud, Image as ImageIcon, RefreshCw, Trash2, Loader2 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { motion } from 'framer-motion';
-import { scanAiModels, cleanAiModelPath, isTauri } from '@/lib/tauri';
+import { scanAiModels, cleanPath, isTauri } from '@/lib/tauri';
 import type { AiModelScanResult, AiModelPath } from '@/lib/types';
 import { formatBytes } from '@/lib/types';
 import { IS_DEMO } from '@/lib/bridge';
@@ -20,8 +20,6 @@ const toolIcons: Record<string, typeof BrainCircuit> = {
 
 // Badge colours per model category surfaced by the scanner.
 const categoryStyles: Record<string, string> = {
-  paroquant: 'bg-fuchsia-500/20 text-fuchsia-300',
-  vmlx: 'bg-sky-500/20 text-sky-300',
   mlx: 'bg-cyan-500/20 text-cyan-300',
   diffusers: 'bg-pink-500/20 text-pink-300',
   ollama: 'bg-emerald-500/20 text-emerald-300',
@@ -97,7 +95,7 @@ export default function AiModelsPage() {
     setCleaning(true);
     for (const path of selected) {
       try {
-        await cleanAiModelPath(path, false);
+        await cleanPath(path);
         setCleanedPaths(prev => new Set([...prev, path]));
       } catch (err) {
         console.error('Clean failed for', path, err);
@@ -243,7 +241,7 @@ export default function AiModelsPage() {
           </div>
           <h3 className="font-medium text-white text-lg">Scan AI Models</h3>
           <p className="text-sm text-slate-400 mt-2 max-w-sm mx-auto">
-            Click &quot;Scan All&quot; to discover downloaded models from Ollama, LM Studio, the Hugging Face cache (MLX, paroquant, diffusers), and ComfyUI.
+            Click &quot;Scan All&quot; to discover downloaded models from Ollama, LM Studio, the Hugging Face cache (MLX, diffusers), and ComfyUI.
           </p>
         </div>
       )}

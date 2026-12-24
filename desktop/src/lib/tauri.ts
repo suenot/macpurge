@@ -3,35 +3,22 @@
 import { invoke, listen, IS_DEMO, type UnlistenFn } from './bridge';
 import type {
   DiskInfo,
-  FreeSpaceInfo,
   DisksChangedPayload,
   ScanResult,
   CleanResult,
-  CleanupEstimate,
-  ArtifactType,
   ConfigResponse,
-  ConfigInput,
   FolderAccess,
   AppInfo,
-  AppRemnant,
-  AppFilesResult,
   PackageScanResult,
-  PackageManagerInfo,
-  CleanCacheResult,
   CleanStartedPayload,
   CleanProgressPayload,
   CleanCompletedPayload,
   SystemScanResult,
   DevToolScanResult,
-  DevToolInfo,
   AiModelScanResult,
-  AiToolInfo,
-  Recipe,
-  RecipeRunResult,
   ScheduleStatus,
   ScheduleTasks,
   ScheduleRunResult,
-  ProjectInfo,
   ArchivedProjectEntry,
   ProjectSizePayload,
   ArchiveOutcome,
@@ -48,18 +35,6 @@ import type {
 } from './types';
 
 // Disk commands
-export async function getDiskInfo(): Promise<DiskInfo[]> {
-  return invoke<DiskInfo[]>('get_disk_info');
-}
-
-export async function getFreeSpace(): Promise<DiskInfo> {
-  return invoke<DiskInfo>('get_free_space');
-}
-
-export async function getFreeSpaceHuman(): Promise<FreeSpaceInfo> {
-  return invoke<FreeSpaceInfo>('get_free_space_human');
-}
-
 export async function getUserDisks(): Promise<DiskInfo[]> {
   return invoke<DiskInfo[]>('get_user_disks');
 }
@@ -73,48 +48,23 @@ export async function scanDev(): Promise<ScanResult[]> {
   return invoke<ScanResult[]>('scan_dev');
 }
 
-export async function scanPath(path: string): Promise<ScanResult> {
-  return invoke<ScanResult>('scan_path', { path });
-}
-
-export async function getDevArtifactTypes(): Promise<ArtifactType[]> {
-  return invoke<ArtifactType[]>('get_dev_artifact_types');
-}
-
 // Clean commands
-export async function cleanArtifacts(
-  paths: string[],
-  dryRun: boolean = false
-): Promise<CleanResult> {
-  return invoke<CleanResult>('clean_artifacts', { paths, dryRun });
+export async function cleanArtifacts(paths: string[]): Promise<CleanResult> {
+  return invoke<CleanResult>('clean_artifacts', { paths });
 }
 
-export async function cleanPath(
-  path: string,
-  dryRun: boolean = false
-): Promise<CleanResult> {
-  return invoke<CleanResult>('clean_path', { path, dryRun });
-}
-
-export async function estimateCleanup(paths: string[]): Promise<CleanupEstimate> {
-  return invoke<CleanupEstimate>('estimate_cleanup', { paths });
+/** Clean one path and return the bytes it freed. */
+export async function cleanPath(path: string): Promise<number> {
+  return invoke<number>('clean_path', { path });
 }
 
 export async function cancelCleanup(): Promise<boolean> {
   return invoke<boolean>('cancel_cleanup');
 }
 
-export async function isCleanupCancelled(): Promise<boolean> {
-  return invoke<boolean>('is_cleanup_cancelled');
-}
-
 // Config commands
 export async function getConfig(): Promise<ConfigResponse> {
   return invoke<ConfigResponse>('get_config');
-}
-
-export async function saveConfig(config: ConfigInput): Promise<void> {
-  return invoke('save_config', { config });
 }
 
 export async function addProjectDir(path: string): Promise<ConfigResponse> {
@@ -163,14 +113,6 @@ export async function listApps(): Promise<AppInfo[]> {
   return invoke<AppInfo[]>('list_apps');
 }
 
-export async function findAppFiles(appName: string): Promise<AppFilesResult> {
-  return invoke<AppFilesResult>('find_app_files', { appName });
-}
-
-export async function findRemnants(): Promise<AppRemnant[]> {
-  return invoke<AppRemnant[]>('find_remnants');
-}
-
 export async function getAppSizes(appName: string, bundleId: string | null): Promise<{ app_name: string; data_size_bytes: number; cache_size_bytes: number }> {
   return invoke('get_app_sizes', { appName, bundleId });
 }
@@ -182,21 +124,6 @@ export async function trashApp(path: string): Promise<void> {
 // Package manager commands
 export async function scanPackages(): Promise<PackageScanResult> {
   return invoke<PackageScanResult>('scan_packages');
-}
-
-export async function scanPackageManager(manager: string): Promise<PackageManagerInfo> {
-  return invoke<PackageManagerInfo>('scan_package_manager', { manager });
-}
-
-export async function getInstalledPackageManagers(): Promise<string[]> {
-  return invoke<string[]>('get_installed_package_managers');
-}
-
-export async function cleanPackageCache(
-  path: string,
-  dryRun: boolean = false
-): Promise<CleanCacheResult> {
-  return invoke<CleanCacheResult>('clean_package_cache', { path, dryRun });
 }
 
 // Event listeners
@@ -221,12 +148,8 @@ export async function scanSystem(): Promise<SystemScanResult> {
   return invoke<SystemScanResult>('scan_system');
 }
 
-export async function cleanSystemCategory(
-  category: string,
-  dryRun: boolean = false,
-  minAgeDays?: number,
-): Promise<CleanResult> {
-  return invoke<CleanResult>('clean_system_category', { category, dryRun, minAgeDays });
+export async function cleanSystemCategory(category: string): Promise<CleanResult> {
+  return invoke<CleanResult>('clean_system_category', { category });
 }
 
 // DevTools commands
@@ -234,44 +157,9 @@ export async function scanDevtools(): Promise<DevToolScanResult> {
   return invoke<DevToolScanResult>('scan_devtools');
 }
 
-export async function scanDevtool(tool: string): Promise<DevToolInfo> {
-  return invoke<DevToolInfo>('scan_devtool', { tool });
-}
-
-export async function cleanDevtoolCache(
-  path: string,
-  dryRun: boolean = false,
-): Promise<CleanResult> {
-  return invoke<CleanResult>('clean_devtool_cache', { path, dryRun });
-}
-
 // AI model commands
 export async function scanAiModels(): Promise<AiModelScanResult> {
   return invoke<AiModelScanResult>('scan_ai_models');
-}
-
-export async function scanAiTool(tool: string): Promise<AiToolInfo> {
-  return invoke<AiToolInfo>('scan_ai_tool', { tool });
-}
-
-export async function cleanAiModelPath(
-  path: string,
-  dryRun: boolean = false,
-): Promise<CleanResult> {
-  return invoke<CleanResult>('clean_ai_model_path', { path, dryRun });
-}
-
-// Recipe commands
-export async function listRecipes(): Promise<Recipe[]> {
-  return invoke<Recipe[]>('list_recipes');
-}
-
-export async function runRecipe(id: string, dryRun: boolean = false): Promise<RecipeRunResult> {
-  return invoke<RecipeRunResult>('run_recipe_cmd', { id, dryRun });
-}
-
-export async function estimateRecipe(id: string): Promise<RecipeRunResult> {
-  return invoke<RecipeRunResult>('estimate_recipe', { id });
 }
 
 // Schedule commands
@@ -292,10 +180,6 @@ export async function runScheduleNow(): Promise<ScheduleRunResult> {
 }
 
 // Project commands
-export async function listProjects(): Promise<ProjectInfo[]> {
-  return invoke<ProjectInfo[]>('list_projects');
-}
-
 export async function listProjectsTree(): Promise<ProjectTreeEntry[]> {
   return invoke<ProjectTreeEntry[]>('list_projects_tree');
 }
@@ -361,10 +245,6 @@ export async function checkGitStatus(path: string): Promise<void> {
 
 export async function autoCommitProject(path: string): Promise<string> {
   return invoke<string>('auto_commit_project', { path });
-}
-
-export async function pushProject(path: string, remote: string): Promise<void> {
-  return invoke('push_project', { path, remote });
 }
 
 export async function pushProjectAll(path: string): Promise<PushRemoteResult[]> {

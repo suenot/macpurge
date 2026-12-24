@@ -1,12 +1,12 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Package, Trash2, RefreshCw, AlertCircle, CheckCircle, Info } from 'lucide-react';
+import { Trash2, RefreshCw, AlertCircle, CheckCircle, Info } from 'lucide-react';
 import { clsx } from 'clsx';
-import { scanPackages, cleanPackageCache, isTauri } from '@/lib/tauri';
+import { scanPackages, cleanPath, isTauri } from '@/lib/tauri';
 import type { PackageScanResult, PackageManagerInfo, CachePath } from '@/lib/types';
 import { formatBytes, formatBytesParts } from '@/lib/types';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import { useConfirmBeforeDelete } from '@/hooks/useConfirmBeforeDelete';
 
@@ -74,14 +74,10 @@ export default function PackagesPage() {
   const cleanCacheOnly = async (path: string): Promise<boolean> => {
     setCleaning(path);
     try {
-      const result = await cleanPackageCache(path, false);
-      if (result.success) {
-        return true;
-      }
-      setError(result.message);
-      return false;
+      await cleanPath(path);
+      return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to clean cache');
+      setError(String(err));
       return false;
     } finally {
       setCleaning(null);

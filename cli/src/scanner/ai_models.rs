@@ -1,8 +1,8 @@
 //! AI / neural-network model scanner.
 //!
 //! Finds large model artifacts left behind by local LLM / diffusion tooling:
-//! Ollama, LM Studio, the Hugging Face cache (where MLX, paroquant and
-//! diffusers models are downloaded), and ComfyUI.
+//! Ollama, LM Studio, the Hugging Face cache (where MLX and diffusers models
+//! are downloaded), and ComfyUI.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -41,8 +41,8 @@ pub struct AiModelPath {
     pub path: PathBuf,
     pub size_bytes: u64,
     pub description: String,
-    /// Sub-category used for UI badges: ollama, lmstudio, mlx, paroquant,
-    /// diffusers, huggingface, comfyui, xet.
+    /// Sub-category used for UI badges: ollama, lmstudio, mlx, diffusers,
+    /// huggingface, comfyui, xet.
     pub category: String,
     pub safe_to_clean: bool,
 }
@@ -242,7 +242,7 @@ impl AiModelScanner {
         out
     }
 
-    // ── Hugging Face cache (MLX, paroquant, diffusers, …) ──────
+    // ── Hugging Face cache (MLX, diffusers, …) ──────
     fn scan_huggingface(&self) -> Vec<AiModelPath> {
         let mut out = Vec::new();
         let hub = self.home_dir.join(".cache/huggingface/hub");
@@ -354,11 +354,7 @@ fn is_mlx(name: &str) -> bool {
 
 fn hf_category(repo: &str) -> String {
     let r = repo.to_lowercase();
-    if r.contains("paro") || r.starts_with("z-lab/") {
-        "paroquant"
-    } else if r.contains("vmlx") {
-        "vmlx"
-    } else if r.contains("mlx") {
+    if r.contains("mlx") {
         "mlx"
     } else if r.contains("stable-diffusion") || r.contains("flux") || r.contains("diffus") {
         "diffusers"
@@ -385,15 +381,8 @@ mod tests {
 
     #[test]
     fn test_hf_category() {
-        assert_eq!(hf_category("z-lab/Qwen3.5-27B-PARO"), "paroquant");
         assert_eq!(hf_category("lmstudio-community/Qwen3-MLX-4bit"), "mlx");
         assert_eq!(hf_category("stable-diffusion-v1-5/stable-diffusion-v1-5"), "diffusers");
         assert_eq!(hf_category("Qwen/Qwen3-8B"), "huggingface");
-    }
-
-    #[test]
-    fn test_scanner_creation() {
-        let scanner = AiModelScanner::new();
-        assert!(scanner.scan_all().is_ok());
     }
 }

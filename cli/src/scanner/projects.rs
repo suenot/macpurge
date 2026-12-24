@@ -623,7 +623,7 @@ fn get_dir_mtime(path: &Path) -> Option<i64> {
                 if let Ok(modified) = meta.modified() {
                     if let Ok(duration) = modified.duration_since(UNIX_EPOCH) {
                         let ts = duration.as_secs() as i64;
-                        if latest.map_or(true, |l| ts > l) {
+                        if latest.is_none_or(|l| ts > l) {
                             latest = Some(ts);
                         }
                     }
@@ -706,7 +706,7 @@ mod tests {
         fs::write(skipped.join("package.json"), "{}").unwrap();
 
         let projects =
-            ProjectScanner::scan_projects(&[dir.path().to_path_buf()], &[skipped.clone()]);
+            ProjectScanner::scan_projects(&[dir.path().to_path_buf()], std::slice::from_ref(&skipped));
         assert_eq!(projects.len(), 1, "excluded project must not be listed");
         assert_eq!(projects[0].name, "kept");
     }

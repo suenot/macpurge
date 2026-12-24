@@ -7,7 +7,6 @@ import {
   Code2,
   AppWindow,
   Wrench,
-  Sparkles,
   Settings,
   HardDrive,
   Package,
@@ -40,7 +39,6 @@ const navItems = [
   { href: '/apps', label: 'Applications', icon: AppWindow },
   { href: '/devtools', label: 'Dev Tools', icon: Wrench },
   { href: '/ai-models', label: 'AI Models', icon: BrainCircuit },
-  { href: '/recipes', label: 'Recipes', icon: Sparkles },
   { href: '/schedule', label: 'Schedule', icon: Clock },
   { href: '/settings', label: 'Settings', icon: Settings },
 ];

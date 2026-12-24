@@ -16,7 +16,7 @@ import {
 import { clsx } from 'clsx';
 import { motion } from 'framer-motion';
 import { scanSystem, cleanSystemCategory, isTauri } from '@/lib/tauri';
-import type { SystemScanResult, SystemCategoryInfo } from '@/lib/types';
+import type { SystemScanResult } from '@/lib/types';
 import { formatBytes } from '@/lib/types';
 import { IS_DEMO } from '@/lib/bridge';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
@@ -88,7 +88,7 @@ export default function SystemPage() {
     for (const cat of selected) {
       setCleaning((prev) => new Set([...prev, cat]));
       try {
-        await cleanSystemCategory(cat, false);
+        await cleanSystemCategory(cat);
         setCleaned((prev) => new Set([...prev, cat]));
       } catch (err) {
         console.error('Clean failed for', cat, err);

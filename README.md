@@ -1,170 +1,93 @@
 # MacPurge
 
-Disk cleanup tool for macOS developers. Scans and removes build artifacts, caches, old logs, and unused application data.
+Disk cleanup tool for macOS developers. Finds build artifacts, package caches, system caches, developer tool data and AI models, shows what they take and removes what you pick.
 
-Two components: **CLI** (Rust) and **Desktop App** (Tauri 2 + Next.js). The landing page lives in [macpurge-landing](https://github.com/suenot/macpurge-landing).
+Two components: **CLI** with a terminal UI (Rust) and **Desktop App** (Tauri 2 + Next.js). The landing page lives in [macpurge-landing](https://github.com/suenot/macpurge-landing).
 
 ## Architecture
 
 ```
-macclean/
-  cli/                    # Rust CLI crate (library + binary)
+macpurge/
+  cli/                    # Rust crate: library + `macpurge` binary (CLI and TUI)
   desktop/
     src/                  # Next.js 14 frontend (App Router)
     src-tauri/            # Tauri 2 backend (Rust)
 ```
 
-The desktop app imports the CLI crate as a library (`macpurge = { path = "../../cli" }`), so all scanning and cleaning logic is shared.
+The desktop app uses the CLI crate as a library (`macpurge = { path = "../../cli" }`), so all scanning and cleaning logic is shared.
 
 ## Features
 
-### Disk Overview
-- Real-time disk space monitoring for all mounted volumes
-- System tray icon with available space display
-- DiskArbitration integration for hot-plug detection (USB drives, etc.)
-- Automatic tray updates on mount/unmount events
+Deleted files go to the macOS Trash by default (`cleanup.use_trash`), so a cleanup can be undone.
 
-### Dev Artifacts Scanner
-- Finds `node_modules`, `target/`, `.venv`, `__pycache__`, `build/`, `.gradle`, `vendor/`, `deps/`, `.stack-work`, `.build/`, `.dart_tool/` across project directories
-- Depth-2 scanning: detects projects nested inside grouping folders (e.g. `~/projects/client/repo`)
-- Filter by minimum size and age
-- Batch cleanup with dry-run support
+### Disk Overview and Disk Usage
+- Free space of all mounted volumes in the app and in the menu bar, updated when a drive is connected or removed (DiskArbitration)
+- Interactive sunburst of what takes space in any folder
 
-### Application Manager
-- Lists all installed applications with sizes
-- Finds data, caches, and support files per app in `~/Library/`
-- Detects orphaned remnants from uninstalled apps
-- Lazy-loaded per-app size calculation
+### Dev Artifacts
+- Finds `node_modules`, `target`, `.venv`, `__pycache__`, `.next`, `.gradle`, `build`, `vendor`, `deps`, `.stack-work`, `.build`, `.dart_tool` and similar folders in your project directories
+- Filters by minimum size and age, dry run in the CLI
 
-### Package Manager Caches
-- Supports: npm, yarn, pnpm, pip, cargo, rustup, go, gem, brew, composer
-- Shows cache locations and sizes for each manager
-- Safe cache cleanup per manager
+### Applications
+- Installed applications with sizes
+- CLI: files an application keeps in `~/Library`, remnants of uninstalled applications, full uninstall
 
-### System Caches & Logs
-- Categories: User Cache, System Cache, Browser Cache, System Logs, iOS Backups, Trash, Old Downloads, Mail Caches
-- Per-category size breakdown with paths
-- Configurable minimum age filter for cleanup
+### Package Caches
+- npm, yarn, pnpm, pip, cargo, rustup, go, gem, brew, composer
+
+### System
+- User caches, browser caches, logs, iOS backups, Trash, old downloads, mail caches
 
 ### Dev Tools
-- Xcode: DerivedData, Archives, device support files
-- Android Studio: Gradle caches, AVD images
-- Docker: images, volumes, build cache (sparse file detection with `blocks * 512`)
-- Virtual Machines
+- Xcode: DerivedData, Archives, device support files, simulators
+- Android Studio: SDK, AVD images, Gradle caches
+- Docker: disk use of images, containers, volumes and build cache; the cleanup removes dangling images and the build cache, never containers or volumes
+- Virtual machines: Parallels, UTM, VMware, VirtualBox
 
 ### AI Models
-- Scans local LLM / diffusion model artifacts and reports per-model sizes
-- **Ollama**: the `~/.ollama/models` store (blobs are content-addressed, so cleaned as one unit)
-- **LM Studio**: per-model directories under `~/.lmstudio/models` (GGUF and MLX)
-- **Hugging Face cache**: each repo under `~/.cache/huggingface/hub` plus the Xet dedup block store — auto-categorized as `paroquant`, `vmlx`, `mlx`, `diffusers`, or generic `huggingface` (datasets and auth tokens are left untouched)
-- **ComfyUI**: model subfolders (checkpoints, vae, loras, diffusion_models, …) under `~/Documents/ComfyUI/models` and other common install roots
-- Per-model selection so you keep what you use and purge the rest
+- **Ollama**, **LM Studio**, **ComfyUI** and the **Hugging Face cache**, with the size of every model
+- Models are chosen one by one, so you keep what you use
 
-### Project Manager
-- Lists projects from configured directories with type detection (Node, Rust, Go, Python, Java, .NET, Ruby, PHP, Elixir, Haskell, Swift, Dart)
-- Background size calculation with event-based updates
-- Git status per project: uncommitted changes, unpushed commits per remote
-- Auto-commit and push to all remotes
-- Project archiving with manifest tracking and restore capability
-
-### Recipes
-- Predefined cleanup workflows (e.g. "Quick Dev Clean", "Deep Clean")
-- Each recipe is a sequence of cleanup steps
-- Dry-run estimation before execution
-- Step-by-step results
+### Projects
+- Projects from the configured directories with their type, size and git state (uncommitted changes, unpushed commits per remote)
+- Commit and push to all remotes
+- Archive a project to a zip in a directory you choose, and restore it later
 
 ### Scheduled Cleanup
-- macOS LaunchAgent integration for automatic periodic cleanup
-- Configurable cron schedule
-- Selectable task categories (dev artifacts, packages, docker, system, browsers, trash)
-- Run history tracking
+- Runs through a macOS LaunchAgent: daily, weekly, monthly or by a cron expression
+- You choose the tasks: dev artifacts, packages, Docker, system caches, browser caches, Trash
+- Dev artifacts modified in the last 30 days are spared (`cleanup.older_than_days`)
 
-## CLI Usage
+## CLI
 
-Install with Cargo (`cargo install --git https://github.com/suenot/macpurge macpurge`) or from the desktop app: Settings → Command line tool → Install CLI.
+Install it with Cargo, or from the desktop app: Settings → Command line tool → Install CLI.
 
 ```bash
-# Install
 cargo install --git https://github.com/suenot/macpurge macpurge
 
-# Show disk info
-macpurge disks
-
-# Scan configured project dirs for dev artifacts
-macpurge scan-dev
-macpurge scan-dev --min-size 100MB --older-than 30
-
-# Scan a specific path
-macpurge scan /path/to/projects
-macpurge scan --dev --all
-
-# Clean specific artifacts
-macpurge clean node-modules /path --dry-run
-macpurge clean rust-target /path
-macpurge clean python-venv /path
-
-# Package manager caches
-macpurge scan-packages
-macpurge scan-packages --manager npm
-
-# System caches and logs
-macpurge scan-system
-
-# Dev tools (Xcode, Docker, etc.)
-macpurge scan-devtools
-macpurge scan-devtools --tool docker
-
-# AI models (Ollama, LM Studio, Hugging Face, ComfyUI)
-macpurge scan-ai
-macpurge scan-ai --tool huggingface
-macpurge scan-ai --output json
-
-# Application management
-macpurge apps list
-macpurge apps remnants
-
-# Recipes
-macpurge recipe list
-macpurge recipe run quick-dev-clean
-macpurge recipe run quick-dev-clean --dry-run
-
-# Schedule
-macpurge schedule status
-macpurge schedule enable --cron "0 3 * * 0"
-macpurge schedule disable
-macpurge schedule run
-
-# Configuration
-macpurge config --show
-macpurge config --init
-macpurge config --add-dir ~/projects
-macpurge config --remove-dir ~/old-projects
-
-# Claude AI integration
-macpurge analyze
-macpurge ask "what is taking the most disk space?"
+macpurge                                  # terminal UI
+macpurge scan-dev --min-size 100MB        # artifacts in the configured project directories
+macpurge clean dev ~/projects --dry-run   # what a cleanup would remove
+macpurge usage ~ --depth 2                # what takes space
 ```
+
+All commands are described in [cli/README.md](cli/README.md).
 
 ## Desktop App
 
-Built with Tauri 2 (Rust backend) and Next.js 14 (React frontend).
-
-### Pages
-
 | Page | Description |
 |------|-------------|
-| Dashboard | Disk usage overview with donut chart, category breakdown |
-| Dev Artifacts | Scan and clean build artifacts across projects |
-| Applications | Manage installed apps, find remnants |
-| Packages | Package manager cache sizes and cleanup |
-| System | System caches, logs, downloads, trash |
-| Dev Tools | Xcode, Docker, Android Studio, VMs |
-| Projects | Project overview with git status, archive/restore |
-| Recipes | One-click cleanup workflows |
-| Schedule | Automatic periodic cleanup configuration |
-| Settings | Project directories, archive location, scan/cleanup options |
-
-### Running
+| Dashboard | Free space and quick scan of dev artifacts |
+| Disk Usage | Sunburst of a folder, move to Trash from the chart |
+| Projects | Projects with git state, commit and push, archive and restore |
+| Dev Artifacts | Build artifacts across projects |
+| Packages | Package manager caches |
+| System | System caches, logs, downloads, Trash |
+| Applications | Installed applications |
+| Dev Tools | Xcode, Android Studio, Docker, virtual machines |
+| AI Models | Ollama, LM Studio, Hugging Face, ComfyUI |
+| Schedule | Automatic cleanup |
+| Settings | Project directories, exclusions, archive directory, cleanup options, CLI install |
 
 ```bash
 cd desktop
@@ -173,135 +96,86 @@ npm run tauri:dev    # Development
 npm run tauri:build  # Production build
 ```
 
-### Key Technologies
+Built with Tauri 2, Next.js 14, Tailwind CSS, D3, Framer Motion and Lucide icons.
 
-- **Tauri 2** with system tray, notifications, shell plugin
-- **Next.js 14** with App Router and Turbopack
-- **Tailwind CSS** for styling
-- **Recharts** and **D3** for data visualization
-- **Framer Motion** for animations
-- **Lucide React** for icons
-- **DiskArbitration** (macOS FFI) for real-time disk monitoring
+`desktop/scripts/build-demo.sh` builds the browser demo: the same UI with invented data instead of the Rust backend.
 
 ## Configuration
 
-Config file: `~/.macpurge/config.toml`
+Config file: `~/.macpurge/config.toml`, shared by the CLI and the desktop app. Every key is optional; the values below are the defaults, except the paths.
 
 ```toml
-[project_dirs]
-dirs = ["~/projects", "~/work"]
+project_dirs = ["~/projects", "~/work"]
+archive_dir = "~/archive"          # where archived projects go, unset by default
+excluded_dirs = ["~/projects/big"] # never scanned
 
 [scan]
 max_depth = 10
 include_hidden = false
-artifact_types = ["node_modules", "target", ".venv", "__pycache__"]
+# min_size_bytes = 104857600       # hide smaller artifacts
 
 [cleanup]
-confirm_before_delete = true
-use_trash = false
-log_deletions = true
-older_than_days = 30
+confirm_before_delete = true       # desktop app: ask before a cleanup
+use_trash = true                   # false deletes permanently
+# older_than_days = 30             # scheduled cleanup spares newer artifacts
 
-# Optional: directory for archiving inactive projects
-archive_dir = "~/archive"
+[archive]
+scan_batch_size = 3
+clean_artifacts_before_archive = true  # leave build artifacts out of the zip
 
 [schedule]
 enabled = false
-cron = "0 3 * * 0"
+cron = "weekly"
+
+[schedule.tasks]
+clean_dev = false
+clean_packages = false
+clean_docker = false
+clean_system = false
+clean_browsers = false
+empty_trash = false
 ```
 
 ## Building
 
-### Prerequisites
-- Rust toolchain (stable)
-- Node.js 18+
-- Xcode Command Line Tools (for macOS frameworks)
+Requires the stable Rust toolchain, Node.js 18+ and Xcode Command Line Tools.
 
-### CLI
 ```bash
-cd cli
-cargo build --release
-# Binary at: target/release/macpurge
-```
-
-### Desktop
-```bash
-cd desktop
-npm install
-npm run tauri:build
-# App bundle at: src-tauri/target/release/bundle/
-```
-
-### Landing Page
-```bash
-cd landing
-npm install
-npm run build
+cd cli && cargo build --release            # target/release/macpurge
+cd cli && cargo test
+cd desktop && npm install && npm run tauri:build   # src-tauri/target/release/bundle/
 ```
 
 ## Project Structure
 
 ```
-cli/
-  src/
-    main.rs              # CLI entry point (clap)
-    lib.rs               # Library exports
-    scanner/
-      disk.rs            # Disk info via df/mount
-      directory.rs       # Directory scanning with rayon
-      file_types.rs      # Artifact type detection
-      packages.rs        # Package manager scanner
-      devtools.rs        # Xcode/Docker/Android/VM scanner
-      projects.rs        # Project detection, git status, archiving
-    cleaners/
-      mod.rs             # Clean orchestration
-      apps.rs            # Application scanner & remnant finder
-      system_scanner.rs  # System caches/logs scanner
-      system_cache.rs    # System cache cleaner
-      devtools.rs        # Dev tools cleaner
-    reporters/           # Output formatting (text, JSON, markdown)
-    claude.rs            # Claude AI integration
-    config.rs            # TOML config management
-    recipes.rs           # Cleanup recipes engine
-    schedule.rs          # LaunchAgent scheduler
-    utils.rs             # Path expansion, helpers
+cli/src/
+  main.rs               # command line (clap)
+  commands/             # one file per command group, text and JSON output
+  tui/                  # terminal UI
+  lib.rs                # library exports
+  ops.rs                # operations shared by the CLI, the TUI and the desktop app
+  scanner/              # dev artifacts, packages, dev tools, AI models, system, apps, disks, usage tree
+  clean.rs              # deleting files and what was freed
+  docker.rs             # Docker cleanup
+  archive.rs            # project archives
+  schedule.rs           # LaunchAgent
+  config.rs             # ~/.macpurge/config.toml
+  utils/                # sizes, protected paths
 
-desktop/
-  src-tauri/
-    src/
-      lib.rs             # Tauri app setup, tray, watcher
-      commands/          # 40+ Tauri IPC commands
-        disk.rs          # Disk info commands
-        scan.rs          # Dev artifact scan
-        clean.rs         # Cleanup with progress events
-        config.rs        # Config CRUD
-        apps.rs          # Application commands
-        packages.rs      # Package manager commands
-        system.rs        # System scan/clean
-        devtools.rs      # Dev tools scan/clean
-        recipes.rs       # Recipe execution
-        schedule.rs      # Schedule management
-        projects.rs      # Project list, archive, git status
-      disk_watcher.rs    # DiskArbitration FFI
-      tray.rs            # System tray with mpsc channels
-  src/
-    app/
-      page.tsx           # Dashboard
-      layout.tsx         # Sidebar navigation
-      dev/               # Dev artifacts page
-      apps/              # Applications page
-      packages/          # Package managers page
-      system/            # System caches page
-      devtools/          # Dev tools page
-      projects/          # Projects overview page
-      recipes/           # Recipes page
-      schedule/          # Schedule page
-      settings/          # Settings page
-    lib/
-      types.ts           # TypeScript types (mirrors Rust structs)
-      tauri.ts           # Tauri IPC wrappers
-    components/          # Shared UI components
+desktop/src-tauri/src/
+  lib.rs                # app setup and the list of commands
+  commands/             # Tauri commands, one file per page
+  disk_watcher.rs       # DiskArbitration
+  tray.rs               # menu bar item
+
+desktop/src/
+  app/                  # one folder per page
+  components/           # shared UI components
+  lib/                  # Tauri wrappers, types, demo data
 ```
+
+Changes per version are in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

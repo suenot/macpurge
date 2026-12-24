@@ -228,12 +228,6 @@ export default function SchedulePage() {
                   <span className="text-white">{status.last_run}</span>
                 </div>
               )}
-              {status.next_run && (
-                <div className="flex items-center justify-between text-sm">
-                  <span className="text-slate-400">Next run</span>
-                  <span className="text-white">{status.next_run}</span>
-                </div>
-              )}
               <div className="flex items-center justify-between text-sm">
                 <span className="text-slate-400">Plist path</span>
                 <span className="text-slate-500 text-xs truncate ml-4 max-w-[200px]">{status.plist_path}</span>

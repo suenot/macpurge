@@ -1,16 +1,4 @@
-pub mod dev_artifacts;
-pub mod system_cache;
-pub mod package_managers;
-pub mod applications;
-pub mod devtools;
-pub mod ai_models;
-
-pub use dev_artifacts::*;
-pub use system_cache::*;
-pub use package_managers::*;
-pub use applications::*;
-pub use devtools::*;
-pub use ai_models::*;
+//! The one place that removes files: every delete goes through `remove_path`.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -51,39 +39,6 @@ impl Default for CleanResult {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Options for cleaning operations
-#[derive(Debug, Clone)]
-pub struct CleanOptions {
-    pub dry_run: bool,
-    pub force: bool,
-    pub verbose: bool,
-    pub min_age_days: Option<u64>,
-    /// Move deleted paths to the macOS Trash (reversible) instead of permanently deleting them.
-    pub use_trash: bool,
-}
-
-impl Default for CleanOptions {
-    fn default() -> Self {
-        Self {
-            dry_run: false,
-            force: false,
-            verbose: false,
-            min_age_days: None,
-            // Default to the safe, reversible behavior so callers that don't
-            // explicitly opt out never hard-delete user data.
-            use_trash: true,
-        }
-    }
-}
-
-/// Trait for cleaners
-pub trait Cleaner {
-    fn name(&self) -> &'static str;
-    fn description(&self) -> &'static str;
-    fn clean(&self, options: &CleanOptions) -> Result<CleanResult>;
-    fn estimate(&self) -> Result<u64>;
 }
 
 /// Remove a file or directory.
@@ -148,6 +103,23 @@ pub fn remove_path(path: &Path, dry_run: bool, use_trash: bool) -> Result<u64> {
     Ok(size)
 }
 
+/// Move to the Trash without Finder's trash sound. The default `trash::delete`
+/// asks Finder via osascript, which plays the sound on every item; NSFileManager
+/// is silent (and faster), at the cost of Finder's "Put Back" menu entry.
+fn trash_silently(path: &Path) -> Result<(), trash::Error> {
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut ctx = trash::TrashContext::default();
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+        ctx.delete(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        trash::delete(path)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,22 +156,5 @@ mod tests {
         assert!(real_dir.is_dir(), "the real target directory must survive");
         assert!(real_file.is_file(), "the file inside the target must survive");
         assert_eq!(std::fs::read(&real_file).unwrap(), b"important data");
-    }
-}
-
-/// Move to the Trash without Finder's trash sound. The default `trash::delete`
-/// asks Finder via osascript, which plays the sound on every item; NSFileManager
-/// is silent (and faster), at the cost of Finder's "Put Back" menu entry.
-fn trash_silently(path: &Path) -> Result<(), trash::Error> {
-    #[cfg(target_os = "macos")]
-    {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        let mut ctx = trash::TrashContext::default();
-        ctx.set_delete_method(DeleteMethod::NsFileManager);
-        ctx.delete(path)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        trash::delete(path)
     }
 }

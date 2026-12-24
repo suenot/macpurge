@@ -60,25 +60,6 @@ pub struct ArchiveStatusResponse {
 
 // ── Commands ─────────────────────────────────────
 
-/// List all projects from configured project directories (fast, no sizes)
-#[tauri::command]
-pub async fn list_projects() -> Result<Vec<macpurge::ProjectInfo>, String> {
-    tokio::task::spawn_blocking(|| {
-        let config = macpurge::load_config().map_err(|e| e.to_string())?;
-        let project_dirs = macpurge::get_project_dirs(&config);
-
-        if project_dirs.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let excluded = macpurge::get_excluded_dirs(&config);
-        let projects = macpurge::ProjectScanner::scan_projects(&project_dirs, &excluded);
-        Ok::<_, String>(projects)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 /// List all projects as a tree structure (groups + standalone projects)
 #[tauri::command]
 pub async fn list_projects_tree() -> Result<Vec<macpurge::ProjectTreeEntry>, String> {
@@ -227,7 +208,7 @@ pub async fn archive_projects(app: AppHandle, paths: Vec<String>) -> Result<Arch
 #[tauri::command]
 pub async fn list_archived_projects() -> Result<Vec<macpurge::ArchivedProjectEntry>, String> {
     let config = macpurge::load_config().map_err(|e| e.to_string())?;
-    match config.archive_dir.as_ref().map(macpurge::expand_path) {
+    match config.archive_dir.as_ref().map(|dir| macpurge::expand_path(dir)) {
         Some(dir) if dir.exists() => existing_archives(&dir),
         _ => Ok(Vec::new()),
     }
@@ -373,17 +354,6 @@ pub async fn auto_commit_project(path: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
         let path_buf = PathBuf::from(&path);
         macpurge::ProjectScanner::auto_commit(&path_buf).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-/// Push to a specific remote
-#[tauri::command]
-pub async fn push_project(path: String, remote: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
-        let path_buf = PathBuf::from(&path);
-        macpurge::ProjectScanner::push_to_remote(&path_buf, &remote).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?

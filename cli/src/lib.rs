@@ -4,20 +4,17 @@
 //! with special focus on development artifacts and package manager caches.
 
 pub mod archive;
-pub mod scanner;
-pub mod cleaners;
-pub mod reporters;
-pub mod claude;
-pub mod utils;
+pub mod clean;
 pub mod config;
-pub mod recipes;
-pub mod schedule;
+pub mod docker;
 pub mod ops;
+pub mod scanner;
+pub mod schedule;
+pub mod utils;
 
 pub use scanner::{
     DiskInfo, DiskType, DirectoryScanner, FileType, ScanOptions, ScanResult, ScannedEntry,
-    calculate_dir_size, find_directories, get_all_disks, get_disk_for_path,
-    get_size, get_system_disk, get_user_disks,
+    calculate_dir_size, get_all_disks, get_size, get_system_disk, get_user_disks,
     // Package scanner
     CachePath, GlobalPackage, PackageManagerInfo, PackageScanResult, PackageScanner,
     PkgManagerType,
@@ -25,6 +22,11 @@ pub use scanner::{
     DevToolType, DevToolCachePath, DevToolInfo, DevToolScanResult, DevToolScanner,
     // AI model scanner
     AiToolType, AiModelPath, AiToolInfo, AiModelScanResult, AiModelScanner,
+    // Installed applications
+    AppInfo, AppRemnant, ApplicationScanner,
+    // System scanner
+    SystemCacheType, SystemCategoryInfo, SystemCategoryPath, SystemScanResult, SystemScanner,
+    system_items,
     // Project scanner
     ProjectType, ProjectInfo, ProjectScanner, ProjectTreeEntry,
     GitRemoteStatus, GitStatus, artifact_size,
@@ -34,47 +36,15 @@ pub use scanner::{
 
 pub use archive::{ArchiveManifest, ArchiveStep, ArchivedProjectEntry};
 
-pub use cleaners::{
-    AppInfo, AppRemnant, ApplicationScanner, CleanOptions, CleanResult, Cleaner,
-    DevArtifactsCleaner, DevArtifactType, PackageManager, PackageManagerCleaner,
-    SystemCacheCleaner, SystemCacheType,
-    // System scanner
-    SystemScanner, SystemScanResult, SystemCategoryInfo, SystemCategoryPath,
-    // DevTools cleaner
-    DevToolsCleaner, DevToolCleanType,
-    // AI model cleaner
-    AiModelCleaner, clean_ai_model,
-    clean_all_dev_artifacts, clean_app_remnants, clean_browser_cache,
-    clean_cargo_cache, clean_homebrew_cache, clean_node_modules, clean_npm_cache,
-    clean_pip_cache, clean_python_venv, clean_rust_target, clean_user_cache,
-    clean_system_logs, clean_ios_backups, clean_trash, clean_old_downloads,
-    clean_mail_caches, clean_xcode_derived_data, clean_docker_dangling,
-    clean_gradle_cache, clean_devtool_path,
-    list_caches, list_package_manager_caches, remove_path,
-};
-
-pub use reporters::{
-    JsonReport, MarkdownReport, Recommendation,
-    display_apps, display_clean_results, display_disk_info, display_remnants,
-    display_scan_results, generate_claude_report, generate_clean_report,
-    generate_json_report, generate_summary,
-    confirm, error, info, success, warn,
-};
-
-pub use claude::ClaudeIntegration;
+pub use clean::{remove_path, CleanResult};
 
 pub use utils::validate_delete_target;
 
 pub use config::{
     Config, ScanConfig, CleanupConfig, ScheduleConfig, ScheduleTasks, ArchiveConfig,
-    get_config_dir, get_config_path, get_history_path, get_schedule_log_path,
+    get_config_dir, get_config_path, get_schedule_log_path,
     load_config, save_config, init_config, expand_path, get_project_dirs,
     get_excluded_dirs, is_path_excluded, path_is_globally_excluded,
-};
-
-pub use recipes::{
-    Recipe, RecipeStep, RecipeAction, RecipeRunResult, StepResult,
-    get_builtin_recipes, run_recipe,
 };
 
 pub use schedule::{
