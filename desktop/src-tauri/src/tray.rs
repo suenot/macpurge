@@ -25,12 +25,13 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Create menu items
     let show = MenuItem::with_id(app, "show", "Show MacPurge", true, None::<&str>)?;
     let scan = MenuItem::with_id(app, "scan", "Quick Scan", true, None::<&str>)?;
-    let devtools = MenuItem::with_id(app, "devtools", "Toggle DevTools", true, None::<&str>)?;
     let separator = tauri::menu::PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
     // Build menu
-    let menu = Menu::with_items(app, &[&show, &scan, &devtools, &separator, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &scan, &separator, &quit])?;
+    #[cfg(debug_assertions)]
+    menu.insert(&MenuItem::with_id(app, "devtools", "Toggle DevTools", true, None::<&str>)?, 2)?;
 
     // Create transparent 1x1 pixel icon (text-only tray)
     let transparent_icon = Image::new(&[0u8; 4], 1, 1);
@@ -51,11 +52,7 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 ..
             } = event
             {
-                let app = tray.app_handle();
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
+                show_main_window(tray.app_handle());
             }
         })
         .build(app)?;
@@ -66,23 +63,25 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Bring back the main window, which stays hidden after it was closed.
+pub fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 /// Handle menu item clicks
 fn handle_menu_event(app: &AppHandle, id: &str) {
     match id {
-        "show" => {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-        }
+        "show" => show_main_window(app),
         "scan" => {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-                // Emit event to trigger scan in frontend
-                let _ = window.emit("trigger-scan", ());
-            }
+            show_main_window(app);
+            // The frontend opens the Dashboard and scans.
+            let _ = app.emit("trigger-scan", ());
         }
+        #[cfg(debug_assertions)]
         "devtools" => {
             if let Some(window) = app.get_webview_window("main") {
                 // Toggle devtools - if open, close; if closed, open

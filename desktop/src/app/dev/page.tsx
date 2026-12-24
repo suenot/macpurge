@@ -17,8 +17,12 @@ import {
 import type { ScanResult, CleanProgressPayload, CleanCompletedPayload } from '@/lib/types';
 import { formatBytes } from '@/lib/types';
 import { IS_DEMO } from '@/lib/bridge';
+import { errorText } from '@/lib/clean';
+import { toMessage } from '@/lib/errors';
+import { onScanRequest } from '@/lib/scanRequest';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
-import { useConfirmBeforeDelete } from '@/hooks/useConfirmBeforeDelete';
+import ErrorMessage from '@/components/ui/ErrorMessage';
+import { useCleanupSettings } from '@/hooks/useCleanupSettings';
 
 type ItemStatus = 'pending' | 'deleting' | 'deleted' | 'error' | 'skipped';
 
@@ -37,7 +41,7 @@ export default function DevPage() {
   const [filter, setFilter] = useState<string>('all');
   const [error, setError] = useState<string | null>(null);
   const [confirmClean, setConfirmClean] = useState(false);
-  const confirmBeforeDelete = useConfirmBeforeDelete();
+  const { confirmBeforeDelete, useTrash } = useCleanupSettings();
 
   // Cleanup progress state
   const [cleanProgress, setCleanProgress] = useState<Map<string, ItemState>>(new Map());
@@ -107,9 +111,9 @@ export default function DevPage() {
         setCurrentlyDeleting(null);
 
         if (payload.cancelled) {
-          setError('Cleanup was cancelled');
-        } else if (payload.errors.length > 0) {
-          setError(`Completed with ${payload.errors.length} error(s)`);
+          setError(['Cleanup stopped. The remaining items were left in place.', errorText(payload.errors)].filter(Boolean).join('\n'));
+        } else {
+          setError(errorText(payload.errors));
         }
 
         // Clear progress after a delay
@@ -139,11 +143,15 @@ export default function DevPage() {
       setScanResults(results);
       setSelectedPaths(new Set());
     } catch (err) {
-      setError(err as string);
+      setError(toMessage(err));
     } finally {
       setIsScanning(false);
     }
   };
+
+  // Scans on open when the Dashboard sent the user here to review its results.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => onScanRequest('/dev', handleScan), []);
 
   // Website demo only: scan on open so the list is populated.
   useEffect(() => {
@@ -183,14 +191,12 @@ export default function DevPage() {
               ? { ...prev, removed: result.items_removed, bytesFreed: result.bytes_freed }
               : prev
           );
-          if (result.errors.length > 0) {
-            setError(`Completed with ${result.errors.length} error(s)`);
-          }
+          setError(errorText(result.errors));
         }
         return false;
       });
     } catch (err) {
-      setError(err as string);
+      setError(toMessage(err));
       setIsCleaning(false);
     }
   };
@@ -199,7 +205,7 @@ export default function DevPage() {
     try {
       await cancelCleanup();
     } catch (err) {
-      console.error('Failed to cancel:', err);
+      setError(toMessage(err));
     }
   };
 
@@ -217,10 +223,7 @@ export default function DevPage() {
 
   const selectAll = () => {
     if (isCleaning) return;
-    const allPaths = new Set(
-      scanResults.flatMap((r) => r.entries.map((e) => e.path))
-    );
-    setSelectedPaths(allPaths);
+    setSelectedPaths(new Set(filteredEntries.map((e) => e.path)));
   };
 
   const selectNone = () => {
@@ -233,16 +236,27 @@ export default function DevPage() {
     r.entries.map((e) => ({ ...e, root: r.root_path }))
   );
 
-  const filteredEntries = filter === 'all'
-    ? allEntries
-    : allEntries.filter((e) => e.file_type === filter);
-
-  const selectedSize = filteredEntries
-    .filter((e) => selectedPaths.has(e.path))
-    .reduce((acc, e) => acc + e.size_bytes, 0);
-
   // Get unique types for filter
   const types = [...new Set(allEntries.map((e) => e.file_type))];
+
+  // The chosen type is gone once its last item is cleaned.
+  const activeFilter = types.some((type) => type === filter) ? filter : 'all';
+
+  const entriesOf = (type: string) =>
+    type === 'all' ? allEntries : allEntries.filter((e) => e.file_type === type);
+
+  const filteredEntries = entriesOf(activeFilter);
+
+  // Drops the items the new filter hides, so that only visible items are cleaned.
+  const changeFilter = (type: string) => {
+    const visible = new Set(entriesOf(type).map((e) => e.path));
+    setFilter(type);
+    setSelectedPaths((prev) => new Set([...prev].filter((path) => visible.has(path))));
+  };
+
+  const selectedSize = allEntries
+    .filter((e) => selectedPaths.has(e.path))
+    .reduce((acc, e) => acc + e.size_bytes, 0);
 
   const getItemStatus = (path: string): ItemState | undefined => {
     return cleanProgress.get(path);
@@ -345,19 +359,15 @@ export default function DevPage() {
           <motion.div
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
-            className="p-4 rounded-xl border border-yellow-500/30 bg-yellow-500/10 flex-shrink-0"
+            className="flex-shrink-0"
           >
-            <div className="flex items-start gap-3">
-              <AlertCircle className="w-5 h-5 text-yellow-500 mt-0.5 flex-shrink-0" />
-              <div>
-                <p className="text-sm text-yellow-200">{error}</p>
-                {error.includes('Settings') && (
-                  <Link href="/settings" className="text-sm text-yellow-400 underline mt-1 inline-block hover:text-yellow-300">
-                    Go to Settings
-                  </Link>
-                )}
-              </div>
-            </div>
+            <ErrorMessage message={error} onDismiss={() => setError(null)}>
+              {error.includes('project directories') && (
+                <Link href="/settings" className="mt-1 inline-block text-danger-200 underline hover:text-white">
+                  Go to Settings
+                </Link>
+              )}
+            </ErrorMessage>
           </motion.div>
         )}
       </AnimatePresence>
@@ -368,8 +378,8 @@ export default function DevPage() {
           <div className="flex items-center gap-3">
             <Filter className="w-4 h-4 text-slate-400" />
             <select
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
+              value={activeFilter}
+              onChange={(e) => changeFilter(e.target.value)}
               disabled={isCleaning}
               className="px-3 py-1.5 rounded-lg border border-white/10 bg-white/5 text-slate-200 text-sm focus:bg-white/10 outline-none"
             >
@@ -536,10 +546,11 @@ export default function DevPage() {
       {confirmClean && (
         <ConfirmDialog
           title="Clean selected artifacts?"
-          message={`Permanently delete ${selectedPaths.size} item${selectedPaths.size === 1 ? '' : 's'} from your project directories.`}
+          message={`Delete ${selectedPaths.size} item${selectedPaths.size === 1 ? '' : 's'} from your project directories.`}
           paths={Array.from(selectedPaths)}
           totalSize={formatBytes(selectedSize)}
           confirmLabel="Clean"
+          toTrash={useTrash}
           onCancel={() => setConfirmClean(false)}
           onConfirm={runClean}
         />

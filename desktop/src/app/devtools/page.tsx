@@ -8,8 +8,11 @@ import { scanDevtools, cleanPath, isTauri } from '@/lib/tauri';
 import type { DevToolScanResult } from '@/lib/types';
 import { formatBytes } from '@/lib/types';
 import { IS_DEMO } from '@/lib/bridge';
+import { cleanEach, errorText } from '@/lib/clean';
+import { toMessage } from '@/lib/errors';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
-import { useConfirmBeforeDelete } from '@/hooks/useConfirmBeforeDelete';
+import ErrorMessage from '@/components/ui/ErrorMessage';
+import { useCleanupSettings } from '@/hooks/useCleanupSettings';
 
 const toolIcons: Record<string, typeof Monitor> = {
   xcode: Monitor,
@@ -25,9 +28,10 @@ export default function DevToolsPage() {
   const [cleaning, setCleaning] = useState(false);
   const [cleanedPaths, setCleanedPaths] = useState<Set<string>>(new Set());
   const [confirmClean, setConfirmClean] = useState(false);
-  const confirmBeforeDelete = useConfirmBeforeDelete();
+  const [error, setError] = useState<string | null>(null);
+  const { confirmBeforeDelete, useTrash } = useCleanupSettings();
 
-  const handleScan = async () => {
+  const scan = async () => {
     if (!isTauri()) return;
     setScanning(true);
     setResult(null);
@@ -37,10 +41,15 @@ export default function DevToolsPage() {
       const data = await scanDevtools();
       setResult(data);
     } catch (err) {
-      console.error('Scan failed:', err);
+      setError(toMessage(err));
     } finally {
       setScanning(false);
     }
+  };
+
+  const handleScan = () => {
+    setError(null);
+    scan();
   };
 
   // Website demo only: scan on open so the list is populated.
@@ -70,18 +79,17 @@ export default function DevToolsPage() {
   const runClean = async () => {
     if (!isTauri() || selected.size === 0) return;
     setConfirmClean(false);
+    setError(null);
     setCleaning(true);
-    for (const path of selected) {
-      try {
-        await cleanPath(path);
-        setCleanedPaths(prev => new Set([...prev, path]));
-      } catch (err) {
-        console.error('Clean failed for', path, err);
-      }
-    }
+    const errors = await cleanEach(
+      selected,
+      async (path) => { await cleanPath(path); },
+      (path) => setCleanedPaths(prev => new Set([...prev, path]))
+    );
     setCleaning(false);
+    setError(errorText(errors));
     // Re-scan after cleaning
-    handleScan();
+    scan();
   };
 
   const totalSelected = result
@@ -101,13 +109,15 @@ export default function DevToolsPage() {
         </div>
         <button
           onClick={handleScan}
-          disabled={scanning}
+          disabled={scanning || cleaning}
           className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white font-medium transition-all disabled:opacity-50"
         >
           {scanning ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
           {scanning ? 'Scanning...' : 'Scan All'}
         </button>
       </div>
+
+      {error && <ErrorMessage message={error} onDismiss={() => setError(null)} />}
 
       {/* Results */}
       {result && (
@@ -227,10 +237,11 @@ export default function DevToolsPage() {
       {confirmClean && (
         <ConfirmDialog
           title="Clean selected caches?"
-          message={`Permanently delete ${selected.size} dev tool cache${selected.size === 1 ? '' : 's'}.`}
+          message={`Delete ${selected.size} dev tool cache${selected.size === 1 ? '' : 's'}.`}
           paths={Array.from(selected)}
           totalSize={formatBytes(totalSelected)}
           confirmLabel="Clean"
+          toTrash={useTrash}
           onCancel={() => setConfirmClean(false)}
           onConfirm={runClean}
         />

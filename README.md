@@ -91,6 +91,8 @@ All commands are described in [cli/README.md](cli/README.md).
 | Schedule | Automatic cleanup |
 | Settings | Project directories, exclusions, archive directory, cleanup options, CLI install |
 
+Closing the window keeps MacPurge in the menu bar, with the free space next to its icon. The menu there opens the window, starts a scan of dev artifacts or quits the app.
+
 ```bash
 cd desktop
 npm install

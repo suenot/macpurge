@@ -4,9 +4,10 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
-use walkdir::WalkDir;
+
+use super::directory::get_size;
 
 /// Package manager type
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -171,7 +172,7 @@ impl PackageScanner {
         // npm cache directory
         let npm_cache = self.home_dir.join(".npm");
         if npm_cache.exists() {
-            let size = get_dir_size(&npm_cache);
+            let size = get_size(&npm_cache);
             cache_paths.push(CachePath {
                 path: npm_cache,
                 size_bytes: size,
@@ -183,7 +184,7 @@ impl PackageScanner {
         // Global node_modules (if exists in home)
         let global_node_modules = self.home_dir.join("node_modules");
         if global_node_modules.exists() {
-            let size = get_dir_size(&global_node_modules);
+            let size = get_size(&global_node_modules);
             cache_paths.push(CachePath {
                 path: global_node_modules,
                 size_bytes: size,
@@ -212,7 +213,7 @@ impl PackageScanner {
             }
         }
 
-        let total_cache_size = cache_paths.iter().map(|c| c.size_bytes).sum();
+        let total_cache_size = total_size(&cache_paths);
 
         Ok(PackageManagerInfo {
             manager: PkgManagerType::Npm,
@@ -231,7 +232,7 @@ impl PackageScanner {
         // Yarn 1.x cache
         let yarn_cache_v1 = self.home_dir.join(".yarn/cache");
         if yarn_cache_v1.exists() {
-            let size = get_dir_size(&yarn_cache_v1);
+            let size = get_size(&yarn_cache_v1);
             cache_paths.push(CachePath {
                 path: yarn_cache_v1,
                 size_bytes: size,
@@ -243,7 +244,7 @@ impl PackageScanner {
         // Yarn berry cache
         let yarn_cache_berry = self.home_dir.join(".cache/yarn");
         if yarn_cache_berry.exists() {
-            let size = get_dir_size(&yarn_cache_berry);
+            let size = get_size(&yarn_cache_berry);
             cache_paths.push(CachePath {
                 path: yarn_cache_berry,
                 size_bytes: size,
@@ -258,7 +259,7 @@ impl PackageScanner {
                 if let Ok(dir) = String::from_utf8(output.stdout) {
                     let cache_dir = PathBuf::from(dir.trim());
                     if cache_dir.exists() && !cache_paths.iter().any(|c| c.path == cache_dir) {
-                        let size = get_dir_size(&cache_dir);
+                        let size = get_size(&cache_dir);
                         cache_paths.push(CachePath {
                             path: cache_dir,
                             size_bytes: size,
@@ -270,7 +271,7 @@ impl PackageScanner {
             }
         }
 
-        let total_cache_size = cache_paths.iter().map(|c| c.size_bytes).sum();
+        let total_cache_size = total_size(&cache_paths);
 
         Ok(PackageManagerInfo {
             manager: PkgManagerType::Yarn,
@@ -289,7 +290,7 @@ impl PackageScanner {
         // Default pnpm store location
         let pnpm_store = self.home_dir.join(".local/share/pnpm/store");
         if pnpm_store.exists() {
-            let size = get_dir_size(&pnpm_store);
+            let size = get_size(&pnpm_store);
             cache_paths.push(CachePath {
                 path: pnpm_store,
                 size_bytes: size,
@@ -301,7 +302,7 @@ impl PackageScanner {
         // Alternative location
         let pnpm_store_alt = self.home_dir.join(".pnpm-store");
         if pnpm_store_alt.exists() {
-            let size = get_dir_size(&pnpm_store_alt);
+            let size = get_size(&pnpm_store_alt);
             cache_paths.push(CachePath {
                 path: pnpm_store_alt,
                 size_bytes: size,
@@ -310,7 +311,7 @@ impl PackageScanner {
             });
         }
 
-        let total_cache_size = cache_paths.iter().map(|c| c.size_bytes).sum();
+        let total_cache_size = total_size(&cache_paths);
 
         Ok(PackageManagerInfo {
             manager: PkgManagerType::Pnpm,
@@ -329,7 +330,7 @@ impl PackageScanner {
         // pip cache on macOS
         let pip_cache = self.home_dir.join("Library/Caches/pip");
         if pip_cache.exists() {
-            let size = get_dir_size(&pip_cache);
+            let size = get_size(&pip_cache);
             cache_paths.push(CachePath {
                 path: pip_cache,
                 size_bytes: size,
@@ -341,7 +342,7 @@ impl PackageScanner {
         // Alternative pip cache location
         let pip_cache_alt = self.home_dir.join(".cache/pip");
         if pip_cache_alt.exists() {
-            let size = get_dir_size(&pip_cache_alt);
+            let size = get_size(&pip_cache_alt);
             cache_paths.push(CachePath {
                 path: pip_cache_alt,
                 size_bytes: size,
@@ -350,7 +351,7 @@ impl PackageScanner {
             });
         }
 
-        let total_cache_size = cache_paths.iter().map(|c| c.size_bytes).sum();
+        let total_cache_size = total_size(&cache_paths);
 
         Ok(PackageManagerInfo {
             manager: PkgManagerType::Pip,
@@ -371,7 +372,7 @@ impl PackageScanner {
         // Registry cache
         let registry = cargo_home.join("registry");
         if registry.exists() {
-            let size = get_dir_size(&registry);
+            let size = get_size(&registry);
             cache_paths.push(CachePath {
                 path: registry,
                 size_bytes: size,
@@ -383,7 +384,7 @@ impl PackageScanner {
         // Git dependencies
         let git = cargo_home.join("git");
         if git.exists() {
-            let size = get_dir_size(&git);
+            let size = get_size(&git);
             cache_paths.push(CachePath {
                 path: git,
                 size_bytes: size,
@@ -392,7 +393,7 @@ impl PackageScanner {
             });
         }
 
-        let total_cache_size = cache_paths.iter().map(|c| c.size_bytes).sum();
+        let total_cache_size = total_size(&cache_paths);
 
         Ok(PackageManagerInfo {
             manager: PkgManagerType::Cargo,
@@ -420,7 +421,7 @@ impl PackageScanner {
                     let path = entry.path();
                     if path.is_dir() {
                         let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                        let size = get_dir_size(&path);
+                        let size = get_size(&path);
                         global_packages.push(GlobalPackage {
                             name: name.clone(),
                             version: None,
@@ -430,7 +431,7 @@ impl PackageScanner {
                 }
             }
 
-            let size = get_dir_size(&toolchains);
+            let size = get_size(&toolchains);
             cache_paths.push(CachePath {
                 path: toolchains,
                 size_bytes: size,
@@ -442,7 +443,7 @@ impl PackageScanner {
         // Downloads cache
         let downloads = rustup_home.join("downloads");
         if downloads.exists() {
-            let size = get_dir_size(&downloads);
+            let size = get_size(&downloads);
             cache_paths.push(CachePath {
                 path: downloads,
                 size_bytes: size,
@@ -451,7 +452,7 @@ impl PackageScanner {
             });
         }
 
-        let total_cache_size = cache_paths.iter().map(|c| c.size_bytes).sum();
+        let total_cache_size = total_size(&cache_paths);
 
         Ok(PackageManagerInfo {
             manager: PkgManagerType::Rustup,
@@ -470,7 +471,7 @@ impl PackageScanner {
         // Go modules cache
         let go_mod_cache = self.home_dir.join("go/pkg/mod/cache");
         if go_mod_cache.exists() {
-            let size = get_dir_size(&go_mod_cache);
+            let size = get_size(&go_mod_cache);
             cache_paths.push(CachePath {
                 path: go_mod_cache,
                 size_bytes: size,
@@ -482,7 +483,7 @@ impl PackageScanner {
         // Full pkg directory
         let go_pkg = self.home_dir.join("go/pkg");
         if go_pkg.exists() {
-            let size = get_dir_size(&go_pkg);
+            let size = get_size(&go_pkg);
             cache_paths.push(CachePath {
                 path: go_pkg,
                 size_bytes: size,
@@ -491,7 +492,7 @@ impl PackageScanner {
             });
         }
 
-        let total_cache_size = cache_paths.iter().map(|c| c.size_bytes).sum();
+        let total_cache_size = total_size(&cache_paths);
 
         Ok(PackageManagerInfo {
             manager: PkgManagerType::Go,
@@ -510,7 +511,7 @@ impl PackageScanner {
         // Gem cache
         let gem_cache = self.home_dir.join(".gem");
         if gem_cache.exists() {
-            let size = get_dir_size(&gem_cache);
+            let size = get_size(&gem_cache);
             cache_paths.push(CachePath {
                 path: gem_cache,
                 size_bytes: size,
@@ -519,7 +520,7 @@ impl PackageScanner {
             });
         }
 
-        let total_cache_size = cache_paths.iter().map(|c| c.size_bytes).sum();
+        let total_cache_size = total_size(&cache_paths);
 
         Ok(PackageManagerInfo {
             manager: PkgManagerType::Gem,
@@ -538,7 +539,7 @@ impl PackageScanner {
         // Homebrew cache
         let brew_cache = self.home_dir.join("Library/Caches/Homebrew");
         if brew_cache.exists() {
-            let size = get_dir_size(&brew_cache);
+            let size = get_size(&brew_cache);
             cache_paths.push(CachePath {
                 path: brew_cache,
                 size_bytes: size,
@@ -547,19 +548,7 @@ impl PackageScanner {
             });
         }
 
-        // Homebrew downloads
-        let brew_downloads = self.home_dir.join("Library/Caches/Homebrew/downloads");
-        if brew_downloads.exists() && !cache_paths.iter().any(|c| c.path == brew_downloads) {
-            let size = get_dir_size(&brew_downloads);
-            cache_paths.push(CachePath {
-                path: brew_downloads,
-                size_bytes: size,
-                description: "Homebrew downloads".to_string(),
-                safe_to_clean: true,
-            });
-        }
-
-        let total_cache_size = cache_paths.iter().map(|c| c.size_bytes).sum();
+        let total_cache_size = total_size(&cache_paths);
 
         Ok(PackageManagerInfo {
             manager: PkgManagerType::Brew,
@@ -578,7 +567,7 @@ impl PackageScanner {
         // Composer cache
         let composer_cache = self.home_dir.join(".composer/cache");
         if composer_cache.exists() {
-            let size = get_dir_size(&composer_cache);
+            let size = get_size(&composer_cache);
             cache_paths.push(CachePath {
                 path: composer_cache,
                 size_bytes: size,
@@ -590,7 +579,7 @@ impl PackageScanner {
         // Alternative location
         let composer_cache_alt = self.home_dir.join("Library/Caches/composer");
         if composer_cache_alt.exists() {
-            let size = get_dir_size(&composer_cache_alt);
+            let size = get_size(&composer_cache_alt);
             cache_paths.push(CachePath {
                 path: composer_cache_alt,
                 size_bytes: size,
@@ -599,7 +588,7 @@ impl PackageScanner {
             });
         }
 
-        let total_cache_size = cache_paths.iter().map(|c| c.size_bytes).sum();
+        let total_cache_size = total_size(&cache_paths);
 
         Ok(PackageManagerInfo {
             manager: PkgManagerType::Composer,
@@ -611,13 +600,40 @@ impl PackageScanner {
     }
 }
 
-/// Calculate total size of a directory
-fn get_dir_size(path: &Path) -> u64 {
-    WalkDir::new(path)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .filter_map(|e| e.metadata().ok())
-        .map(|m| m.len())
+/// The size of all paths together. A path inside another one counts once.
+fn total_size(paths: &[CachePath]) -> u64 {
+    paths
+        .iter()
+        .filter(|c| !paths.iter().any(|other| c.path != other.path && c.path.starts_with(&other.path)))
+        .map(|c| c.size_bytes)
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(path: PathBuf, bytes: usize) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![0u8; bytes]).unwrap();
+    }
+
+    #[test]
+    fn nested_caches_count_once() {
+        let home = tempfile::tempdir().unwrap();
+        put(home.path().join("go/pkg/mod/cache/a"), 8192);
+        put(home.path().join("go/pkg/mod/lib/b"), 8192);
+        put(home.path().join("Library/Caches/Homebrew/downloads/c"), 8192);
+        let scanner = PackageScanner { home_dir: home.path().to_path_buf() };
+
+        let go = scanner.scan_go().unwrap();
+        assert_eq!(go.cache_paths.len(), 2);
+        let whole = go.cache_paths.iter().find(|c| c.path.ends_with("go/pkg")).unwrap();
+        assert!(whole.size_bytes >= 2 * 8192);
+        assert_eq!(go.total_cache_size, whole.size_bytes);
+
+        let brew = scanner.scan_brew().unwrap();
+        assert_eq!(brew.cache_paths.len(), 1);
+        assert_eq!(brew.total_cache_size, brew.cache_paths[0].size_bytes);
+    }
 }

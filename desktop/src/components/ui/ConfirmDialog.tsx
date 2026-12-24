@@ -14,7 +14,9 @@ interface ConfirmDialogProps {
   totalSize?: string;
   /** Label for the confirm button. */
   confirmLabel?: string;
-  /** What happens afterwards. By default: the items are gone for good. */
+  /** The items go to the Trash. Otherwise the dialog says that they are gone for good. */
+  toTrash?: boolean;
+  /** What happens afterwards, when neither of the two fits. */
   note?: string;
   /** Set for an action that can be undone: neutral colors instead of red. */
   reversible?: boolean;
@@ -33,12 +35,18 @@ export default function ConfirmDialog({
   paths,
   totalSize,
   confirmLabel = 'Delete',
+  toTrash = false,
   note,
   reversible = false,
   icon: Icon = Trash2,
   onCancel,
   onConfirm,
 }: ConfirmDialogProps) {
+  const size = totalSize ? ` (${totalSize})` : '';
+  const fate = toTrash
+    ? `The items above${size} go to the Trash. The disk space is freed once you empty it.`
+    : `This permanently removes the items above${size} and cannot be undone.`;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
@@ -72,8 +80,8 @@ export default function ConfirmDialog({
           </div>
         )}
 
-        <p className={clsx('text-xs mt-3', reversible ? 'text-slate-400' : 'text-danger-300/90')}>
-          {note ?? `This permanently removes the items above${totalSize ? ` (${totalSize})` : ''} and cannot be undone.`}
+        <p className={clsx('text-xs mt-3', reversible || toTrash ? 'text-slate-400' : 'text-danger-300/90')}>
+          {note ?? fate}
         </p>
 
         <div className="flex items-center justify-end gap-3 mt-6">

@@ -137,11 +137,11 @@ fn is_old_enough(entry: &ScannedEntry, min_age_days: Option<u64>) -> bool {
 pub fn project_dirs() -> Result<Vec<PathBuf>> {
     let dirs = get_project_dirs(&load_config()?);
     if dirs.is_empty() {
-        bail!("No project directories configured. Run: macpurge config --add-dir ~/projects");
+        bail!("No project directories configured. Add one in Settings of the app or run: macpurge config --add-dir ~/projects");
     }
     let existing: Vec<PathBuf> = dirs.into_iter().filter(|d| d.is_dir()).collect();
     if existing.is_empty() {
-        bail!("None of the configured project directories exists. See: macpurge config --show");
+        bail!("None of the configured project directories exists. Check them in Settings of the app or run: macpurge config --show");
     }
     Ok(existing)
 }

@@ -286,7 +286,7 @@ export function onUsageScanProgress(callback: (p: UsageScanProgress) => void): P
 
 // Helper to check if running in Tauri
 export function isTauri(): boolean {
-  return IS_DEMO || (typeof window !== 'undefined' && '__TAURI__' in window);
+  return IS_DEMO || (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window);
 }
 
 // CLI install

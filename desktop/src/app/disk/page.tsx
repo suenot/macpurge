@@ -15,7 +15,6 @@ import {
   X,
   Folder,
   File as FileIcon,
-  AlertTriangle,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import {
@@ -33,6 +32,8 @@ import { IS_DEMO } from '@/lib/bridge';
 import type { UsageNode, UsageScanProgress, DiskInfo } from '@/lib/types';
 import { formatBytes } from '@/lib/types';
 import { toMessage } from '@/lib/errors';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
+import ErrorMessage from '@/components/ui/ErrorMessage';
 import Sunburst, { hueForChildIndex } from '@/components/Sunburst';
 import * as d3 from 'd3';
 
@@ -42,6 +43,19 @@ type Phase = 'idle' | 'scanning' | 'ready';
 function swatchColor(index: number, total: number): string {
   const hue = hueForChildIndex(index, total);
   return d3.interpolateRainbow(hue);
+}
+
+// The tree without an item that went to the Trash. The folders above it get smaller.
+function withoutItem(node: UsageNode, item: UsageNode): UsageNode {
+  const folder = node.path.endsWith('/') ? node.path : `${node.path}/`;
+  // The row that sums up the smaller items has the path of its folder, but not the item.
+  if (node.aggregated_count != null || !item.path.startsWith(folder)) return node;
+  return {
+    ...node,
+    size_bytes: Math.max(0, node.size_bytes - item.size_bytes),
+    file_count: Math.max(0, node.file_count - item.file_count),
+    children: node.children.filter((c) => c.path !== item.path).map((c) => withoutItem(c, item)),
+  };
 }
 
 export default function DiskPage() {
@@ -87,6 +101,7 @@ export default function DiskPage() {
   const selectedTarget = targets.find((t) => t.value === scanRoot);
 
   // Scan progress.
+  const scanCancelled = useRef(false);
   const [progress, setProgress] = useState<UsageScanProgress | null>(null);
 
   // The scanned tree root and the breadcrumb path down to the current view.
@@ -128,6 +143,7 @@ export default function DiskPage() {
 
   const handleScan = useCallback(async () => {
     if (!isTauri() || !scanRoot) return;
+    scanCancelled.current = false;
     setPhase('scanning');
     setError(null);
     setProgress(null);
@@ -140,7 +156,8 @@ export default function DiskPage() {
       setBreadcrumb([root]);
       setPhase('ready');
     } catch (err) {
-      setError(toMessage(err));
+      // A scan the user stopped is not a failure.
+      if (!scanCancelled.current) setError(toMessage(err));
       setPhase('idle');
     }
   }, [scanRoot]);
@@ -171,6 +188,7 @@ export default function DiskPage() {
   }, [phase]);
 
   const handleCancel = useCallback(async () => {
+    scanCancelled.current = true;
     try {
       await cancelUsageScan();
     } catch {
@@ -181,7 +199,8 @@ export default function DiskPage() {
   // Drill into a directory: fetch a deeper subtree if the node is capped/aggregated,
   // otherwise re-root into the in-memory subtree we already have.
   const handleDrill = useCallback(async (node: UsageNode) => {
-    if (!node.is_dir) return;
+    // The row that sums up the smaller items is not a folder of its own.
+    if (!node.is_dir || node.aggregated_count != null) return;
     if (node.has_more) {
       try {
         const deeper = await getUsageSubtree(node.path);
@@ -214,12 +233,7 @@ export default function DiskPage() {
       const freed = await trashUsageItem(node.path);
       setTrashedMsg(`Moved ${node.name} (${formatBytes(freed)}) to Trash`);
       // Remove the node from the current in-memory view so the UI updates.
-      setBreadcrumb((prev) =>
-        prev.map((n) => ({
-          ...n,
-          children: n.children.filter((c) => c.path !== node.path),
-        }))
-      );
+      setBreadcrumb((prev) => prev.map((n) => withoutItem(n, node)));
     } catch (err) {
       setError(toMessage(err));
     } finally {
@@ -328,15 +342,7 @@ export default function DiskPage() {
         </div>
       </div>
 
-      {error && (
-        <div className="glass-card p-4 rounded-2xl border border-danger-500/30 bg-danger-500/5 flex items-start gap-3">
-          <AlertTriangle className="w-5 h-5 text-danger-400 shrink-0 mt-0.5" />
-          <span className="text-sm text-danger-200">{error}</span>
-          <button onClick={() => setError(null)} className="ml-auto text-slate-400 hover:text-white">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+      {error && <ErrorMessage message={error} onDismiss={() => setError(null)} />}
 
       {trashedMsg && (
         <div className="glass-card p-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 flex items-center gap-2 text-sm text-emerald-300">
@@ -356,7 +362,7 @@ export default function DiskPage() {
                   Scanning {targetLabel(scanRoot)}...
                 </p>
                 <p className="text-xs text-slate-500 truncate max-w-md mt-0.5">
-                  {progress?.current_path ?? 'Starting...'}
+                  {progress?.current_path || 'Starting...'}
                 </p>
               </div>
             </div>
@@ -458,13 +464,11 @@ export default function DiskPage() {
                       key={child.path}
                       className={clsx(
                         'group rounded-xl px-2.5 py-2 transition-colors',
-                        child.is_dir || isAggregate
+                        child.is_dir && !isAggregate
                           ? 'cursor-pointer hover:bg-white/5'
                           : 'hover:bg-white/5'
                       )}
-                      onClick={() => {
-                        if (isAggregate || child.is_dir) handleDrill(child);
-                      }}
+                      onClick={() => handleDrill(child)}
                       onMouseEnter={() => setHovered(child)}
                       onMouseLeave={() => setHovered(null)}
                     >
@@ -559,49 +563,16 @@ export default function DiskPage() {
 
       {/* Trash confirmation — Trash is reversible; never imply permanent deletion. */}
       {pendingTrash && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
-          onClick={() => setPendingTrash(null)}
-        >
-          <div
-            className="dialog-card w-full max-w-md mx-4 rounded-2xl p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-10 h-10 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center shrink-0">
-                <Trash2 className="w-5 h-5 text-amber-400" />
-              </div>
-              <h2 className="text-lg font-bold text-white">Move to Trash?</h2>
-            </div>
-
-            <p className="text-sm text-slate-300">
-              Move <span className="font-medium text-white">{pendingTrash.name}</span> (
-              {formatBytes(pendingTrash.size_bytes)}) to the macOS Trash.
-            </p>
-            <p className="text-xs text-slate-500 font-mono truncate mt-2" title={pendingTrash.path}>
-              {pendingTrash.path}
-            </p>
-            <p className="text-xs text-emerald-300/90 mt-3">
-              This is reversible — you can restore it from the Trash until it is emptied.
-            </p>
-
-            <div className="flex items-center justify-end gap-3 mt-6">
-              <button
-                onClick={() => setPendingTrash(null)}
-                className="px-4 py-2 bg-white/5 hover:bg-white/10 text-white rounded-xl transition-all font-medium"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={confirmTrash}
-                className="px-4 py-2 bg-amber-500/90 hover:bg-amber-500 text-white rounded-xl transition-all font-medium flex items-center gap-2"
-              >
-                <Trash2 className="w-4 h-4" />
-                Move to Trash
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          title="Move to Trash?"
+          message={`Move ${pendingTrash.name} (${formatBytes(pendingTrash.size_bytes)}) to the macOS Trash.`}
+          paths={[pendingTrash.path]}
+          note="You can restore it from the Trash until it is emptied."
+          reversible
+          confirmLabel="Move to Trash"
+          onCancel={() => setPendingTrash(null)}
+          onConfirm={confirmTrash}
+        />
       )}
     </div>
   );

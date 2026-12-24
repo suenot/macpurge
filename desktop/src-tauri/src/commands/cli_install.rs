@@ -1,5 +1,6 @@
 //! Install the bundled `macpurge` CLI binary onto the user's PATH.
 
+use anyhow::{Context, Result};
 use serde::Serialize;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -84,13 +85,17 @@ fn status(app: &AppHandle) -> CliStatus {
 }
 
 #[tauri::command]
-pub fn get_cli_status(app: AppHandle) -> CliStatus {
-    status(&app)
+pub async fn get_cli_status(app: AppHandle) -> Result<CliStatus, String> {
+    super::blocking(move || Ok(status(&app))).await
 }
 
 #[tauri::command]
-pub fn install_cli(app: AppHandle) -> Result<CliStatus, String> {
-    let src = bundled_cli(&app).ok_or("This build does not include the CLI binary. Install it with: cargo install --git https://github.com/suenot/macpurge macpurge")?;
+pub async fn install_cli(app: AppHandle) -> Result<CliStatus, String> {
+    super::blocking(move || install(&app)).await
+}
+
+fn install(app: &AppHandle) -> Result<CliStatus> {
+    let src = bundled_cli(app).context("This build does not include the CLI binary. Install it with: cargo install --git https://github.com/suenot/macpurge macpurge")?;
 
     let path_dirs = login_path();
     // Prefer a writable directory that is already on PATH, then any writable one.
@@ -99,15 +104,15 @@ pub fn install_cli(app: AppHandle) -> Result<CliStatus, String> {
     let target_dir = dirs
         .into_iter()
         .find(|d| writable(d) || d.ends_with(".local/bin"))
-        .ok_or("No writable install directory found")?;
+        .context("No writable install directory found")?;
 
-    std::fs::create_dir_all(&target_dir).map_err(|e| format!("{}: {e}", target_dir.display()))?;
+    std::fs::create_dir_all(&target_dir).with_context(|| target_dir.display().to_string())?;
     let dest = target_dir.join("macpurge");
     let tmp = target_dir.join(".macpurge.tmp");
-    std::fs::copy(&src, &tmp).map_err(|e| format!("copy failed: {e}"))?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    std::fs::copy(&src, &tmp).context("copy failed")?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
     let _ = Command::new("xattr").args(["-d", "com.apple.quarantine"]).arg(&tmp).output();
-    std::fs::rename(&tmp, &dest).map_err(|e| format!("install failed: {e}"))?;
+    std::fs::rename(&tmp, &dest).context("install failed")?;
 
-    Ok(status(&app))
+    Ok(status(app))
 }

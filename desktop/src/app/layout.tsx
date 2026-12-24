@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 import { Sidebar } from '@/components/layout/Sidebar';
 import Onboarding from '@/components/Onboarding';
+import TrayScan from '@/components/TrayScan';
 
 export const metadata: Metadata = {
   title: 'MacPurge',
@@ -23,6 +24,7 @@ export default function RootLayout({
           </main>
         </div>
         <Onboarding />
+        <TrayScan />
       </body>
     </html>
   );

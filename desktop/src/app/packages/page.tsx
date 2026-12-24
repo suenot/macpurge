@@ -7,8 +7,11 @@ import { scanPackages, cleanPath, isTauri } from '@/lib/tauri';
 import type { PackageScanResult, PackageManagerInfo, CachePath } from '@/lib/types';
 import { formatBytes, formatBytesParts } from '@/lib/types';
 import { motion } from 'framer-motion';
+import { cleanEach, errorText } from '@/lib/clean';
+import { toMessage } from '@/lib/errors';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
-import { useConfirmBeforeDelete } from '@/hooks/useConfirmBeforeDelete';
+import ErrorMessage from '@/components/ui/ErrorMessage';
+import { useCleanupSettings } from '@/hooks/useCleanupSettings';
 
 // Package manager icons/colors
 const managerConfig: Record<string, { icon: string; color: string }> = {
@@ -27,28 +30,29 @@ const managerConfig: Record<string, { icon: string; color: string }> = {
 export default function PackagesPage() {
   const [result, setResult] = useState<PackageScanResult | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [cleanError, setCleanError] = useState<string | null>(null);
   const [cleaning, setCleaning] = useState<string | null>(null);
   const [selectedCaches, setSelectedCaches] = useState<Set<string>>(new Set());
   // Holds the paths awaiting confirmation before a destructive clean runs.
   const [pendingClean, setPendingClean] = useState<string[] | null>(null);
-  const confirmBeforeDelete = useConfirmBeforeDelete();
+  const { confirmBeforeDelete, useTrash } = useCleanupSettings();
 
   const fetchData = async () => {
     if (!isTauri()) {
-      setError('This feature requires the Tauri desktop app');
+      setScanError('This feature requires the Tauri desktop app');
       setLoading(false);
       return;
     }
 
     setLoading(true);
-    setError(null);
+    setScanError(null);
 
     try {
       const data = await scanPackages();
       setResult(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to scan packages');
+      setScanError(toMessage(err));
     } finally {
       setLoading(false);
     }
@@ -64,32 +68,7 @@ export default function PackagesPage() {
       setPendingClean([path]);
       return;
     }
-    runCleanCache(path);
-  };
-
-  // Clean a single cache without rescanning. Returns true on success so callers
-  // can decide whether a rescan is warranted. Used both for the per-row clean
-  // (which rescans once afterwards) and the batched "Clean Selected" path (which
-  // rescans once after all caches are cleaned, not once per item).
-  const cleanCacheOnly = async (path: string): Promise<boolean> => {
-    setCleaning(path);
-    try {
-      await cleanPath(path);
-      return true;
-    } catch (err) {
-      setError(String(err));
-      return false;
-    } finally {
-      setCleaning(null);
-    }
-  };
-
-  const runCleanCache = async (path: string) => {
-    const ok = await cleanCacheOnly(path);
-    if (ok) {
-      // Refresh data after cleaning
-      await fetchData();
-    }
+    runClean([path]);
   };
 
   const handleCleanSelected = () => {
@@ -98,34 +77,24 @@ export default function PackagesPage() {
       setPendingClean(Array.from(selectedCaches));
       return;
     }
-    runCleanSelected(Array.from(selectedCaches));
+    runClean(Array.from(selectedCaches));
   };
 
-  const runCleanSelected = async (paths: string[]) => {
-    // Clean every selected cache first (no rescan per item), then rescan once.
-    let cleanedAny = false;
-    for (const path of paths) {
-      if (await cleanCacheOnly(path)) {
-        cleanedAny = true;
-      }
-    }
-    if (cleanedAny) {
-      await fetchData();
-    }
-    setSelectedCaches(new Set());
-  };
-
-  // Runs the pending clean once the user confirms. A single path came from a
-  // row's trash button; multiple paths came from "Clean Selected".
-  const confirmPendingClean = () => {
-    const paths = pendingClean;
+  // Cleans the caches first and rescans once. A cache that fails stays selected.
+  const runClean = async (paths: string[]) => {
     setPendingClean(null);
-    if (!paths) return;
-    if (paths.length === 1) {
-      runCleanCache(paths[0]);
-    } else {
-      runCleanSelected(paths);
-    }
+    setCleanError(null);
+    const errors = await cleanEach(
+      paths,
+      async (path) => {
+        setCleaning(path);
+        await cleanPath(path);
+      },
+      (path) => setSelectedCaches((prev) => new Set([...prev].filter((p) => p !== path)))
+    );
+    setCleaning(null);
+    setCleanError(errorText(errors));
+    if (errors.length < paths.length) await fetchData();
   };
 
   // Total size of the caches awaiting confirmation, for the modal label.
@@ -188,12 +157,12 @@ export default function PackagesPage() {
     );
   }
 
-  if (error) {
+  if (scanError) {
     return (
       <div className="flex items-center justify-center h-[60vh]">
         <div className="text-center bg-danger-500/10 p-8 rounded-2xl border border-danger-500/20">
           <AlertCircle className="w-8 h-8 text-danger-500 mx-auto mb-4" />
-          <p className="text-danger-200 mb-6">{error}</p>
+          <p className="text-danger-200 mb-6 whitespace-pre-line">{scanError}</p>
           <button
             onClick={fetchData}
             className="px-6 py-2 bg-danger-600 text-white rounded-xl hover:bg-danger-500 transition-colors"
@@ -219,9 +188,12 @@ export default function PackagesPage() {
         </div>
         <div className="flex gap-3">
           <button
-            onClick={fetchData}
-            disabled={loading}
-            className="flex items-center gap-2 px-4 py-2 bg-white/5 text-white rounded-xl hover:bg-white/10 transition-colors"
+            onClick={() => {
+              setCleanError(null);
+              fetchData();
+            }}
+            disabled={loading || cleaning !== null}
+            className="flex items-center gap-2 px-4 py-2 bg-white/5 text-white rounded-xl hover:bg-white/10 transition-colors disabled:opacity-50"
           >
             <RefreshCw className={clsx('w-4 h-4', loading && 'animate-spin')} />
             Refresh
@@ -229,7 +201,8 @@ export default function PackagesPage() {
           {selectedCaches.size > 0 && (
             <button
               onClick={handleCleanSelected}
-              className="flex items-center gap-2 px-4 py-2 bg-danger-600 text-white rounded-xl hover:bg-danger-500 transition-colors shadow-lg shadow-danger-500/20"
+              disabled={cleaning !== null}
+              className="flex items-center gap-2 px-4 py-2 bg-danger-600 text-white rounded-xl hover:bg-danger-500 transition-colors shadow-lg shadow-danger-500/20 disabled:opacity-50"
             >
               <Trash2 className="w-4 h-4" />
               Clean Selected ({formatBytes(selectedSize())})
@@ -237,6 +210,8 @@ export default function PackagesPage() {
           )}
         </div>
       </div>
+
+      {cleanError && <ErrorMessage message={cleanError} onDismiss={() => setCleanError(null)} />}
 
       {/* Summary Card */}
       {result && (
@@ -302,12 +277,13 @@ export default function PackagesPage() {
       {pendingClean && (
         <ConfirmDialog
           title="Clean selected caches?"
-          message={`Permanently delete ${pendingClean.length} package cache${pendingClean.length === 1 ? '' : 's'}. Package managers will re-download these on next use.`}
+          message={`Delete ${pendingClean.length} package cache${pendingClean.length === 1 ? '' : 's'}. Package managers will re-download these on next use.`}
           paths={pendingClean}
           totalSize={formatBytes(pendingCleanSize())}
           confirmLabel="Clean"
+          toTrash={useTrash}
           onCancel={() => setPendingClean(null)}
-          onConfirm={confirmPendingClean}
+          onConfirm={() => runClean(pendingClean)}
         />
       )}
     </div>
@@ -388,6 +364,7 @@ function PackageManagerCard({
               onToggle={() => onToggleCache(cache.path)}
               onClean={() => onCleanCache(cache.path)}
               isCleaning={cleaning === cache.path}
+              isBusy={cleaning !== null}
             />
           ))}
         </div>
@@ -402,12 +379,14 @@ function CachePathRow({
   onToggle,
   onClean,
   isCleaning,
+  isBusy,
 }: {
   cache: CachePath;
   isSelected: boolean;
   onToggle: () => void;
   onClean: () => void;
   isCleaning: boolean;
+  isBusy: boolean;
 }) {
   const isEmpty = cache.size_bytes === 0;
 
@@ -464,7 +443,7 @@ function CachePathRow({
       {/* Clean button */}
       <button
         onClick={onClean}
-        disabled={isEmpty || isCleaning}
+        disabled={isEmpty || isBusy}
         className={clsx(
           'px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ml-2',
           isEmpty

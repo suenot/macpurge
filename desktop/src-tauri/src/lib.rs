@@ -6,6 +6,7 @@ mod commands;
 mod disk_watcher;
 mod tray;
 
+#[cfg(debug_assertions)]
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -32,6 +33,13 @@ pub fn run() {
             }
 
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // The app stays in the menu bar, so closing the window only hides it.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::disk::get_user_disks,
@@ -95,6 +103,12 @@ pub fn run() {
             commands::usage::reveal_in_finder,
             commands::usage::get_home_dir,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running MacPurge");
+        .build(tauri::generate_context!())
+        .expect("error while running MacPurge")
+        .run(|app, event| {
+            // A click on the Dock icon
+            if let tauri::RunEvent::Reopen { .. } = event {
+                tray::show_main_window(app);
+            }
+        });
 }

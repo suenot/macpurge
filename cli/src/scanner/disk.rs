@@ -128,71 +128,85 @@ pub fn get_all_disks() -> Result<Vec<DiskInfo>> {
     let fs_types = get_fs_types();
     let dmg_mounts = get_dmg_mount_points();
 
+    // -P leaves out the inode columns.
     let output = Command::new("df")
-        .args(["-k"])
+        .args(["-kP"])
         .output()
         .context("Failed to execute df command")?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut disks = Vec::new();
 
-    for line in stdout.lines().skip(1) {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 6 {
-            let mount_point = parts[8..].join(" ");
-
-            // Skip system volumes, special mounts, and DMG disk images
-            if mount_point.starts_with("/System")
-                || mount_point.starts_with("/private/var/vm")
-                || mount_point == "/dev"
-                || dmg_mounts.contains(&mount_point)
-            {
-                continue;
-            }
-
-            let total_kb: u64 = parts[1].parse().unwrap_or(0);
-            let used_kb: u64 = parts[2].parse().unwrap_or(0);
-            let available_kb: u64 = parts[3].parse().unwrap_or(0);
-
-            let total_bytes = total_kb * 1024;
-            let used_bytes = used_kb * 1024;
-            let available_bytes = available_kb * 1024;
-
-            // On APFS, "used" only shows this volume's usage, not container total
-            // Calculate based on (total - available) for accurate user-facing percentage
-            let usage_percent = if total_bytes > 0 {
-                ((total_bytes - available_bytes) as f64 / total_bytes as f64) * 100.0
-            } else {
-                0.0
-            };
-
-            // Get volume name from mount point
-            let name = PathBuf::from(&mount_point)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&mount_point)
-                .to_string();
-
-            let fs_type = fs_types
-                .get(&mount_point)
-                .cloned()
-                .unwrap_or_default();
-            let disk_type = classify_disk(Path::new(&mount_point), &fs_type);
-
-            disks.push(DiskInfo {
-                name,
-                mount_point: PathBuf::from(mount_point),
-                total_bytes,
-                available_bytes,
-                used_bytes,
-                usage_percent,
-                disk_type,
-                fs_type,
-            });
+    for DfLine { mount_point, total_bytes, used_bytes, available_bytes } in
+        stdout.lines().skip(1).filter_map(parse_df_line)
+    {
+        // Skip system volumes, special mounts, and DMG disk images
+        if mount_point.starts_with("/System")
+            || mount_point.starts_with("/private/var/vm")
+            || mount_point == "/dev"
+            || dmg_mounts.contains(&mount_point)
+        {
+            continue;
         }
+
+        // On APFS, "used" only shows this volume's usage, not container total
+        // Calculate based on (total - available) for accurate user-facing percentage
+        let usage_percent = if total_bytes > 0 {
+            (total_bytes.saturating_sub(available_bytes) as f64 / total_bytes as f64) * 100.0
+        } else {
+            0.0
+        };
+
+        // Get volume name from mount point
+        let name = PathBuf::from(&mount_point)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&mount_point)
+            .to_string();
+
+        let fs_type = fs_types
+            .get(&mount_point)
+            .cloned()
+            .unwrap_or_default();
+        let disk_type = classify_disk(Path::new(&mount_point), &fs_type);
+
+        disks.push(DiskInfo {
+            name,
+            mount_point: PathBuf::from(mount_point),
+            total_bytes,
+            available_bytes,
+            used_bytes,
+            usage_percent,
+            disk_type,
+            fs_type,
+        });
     }
 
     Ok(disks)
+}
+
+struct DfLine {
+    mount_point: String,
+    total_bytes: u64,
+    used_bytes: u64,
+    available_bytes: u64,
+}
+
+/// One line of `df -kP`: device, size, used, available, capacity, mount point. The
+/// device and the mount point may contain spaces, so the sizes are read backwards
+/// from the capacity. `None` for a line that does not look like this.
+fn parse_df_line(line: &str) -> Option<DfLine> {
+    let (left, mount_point) = line.split_once("% ")?;
+    let mut numbers = left.split_whitespace().rev().skip(1).map(|n| n.parse::<u64>().ok()?.checked_mul(1024));
+    let available_bytes = numbers.next()??;
+    let used_bytes = numbers.next()??;
+    let total_bytes = numbers.next()??;
+    Some(DfLine {
+        mount_point: mount_point.trim_start().to_string(),
+        total_bytes,
+        used_bytes,
+        available_bytes,
+    })
 }
 
 /// Get the main system disk (usually /)
@@ -217,6 +231,33 @@ pub fn get_user_disks() -> Result<Vec<DiskInfo>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parsed(line: &str) -> Option<(String, u64, u64, u64)> {
+        parse_df_line(line).map(|d| (d.mount_point, d.total_bytes / 1024, d.used_bytes / 1024, d.available_bytes / 1024))
+    }
+
+    #[test]
+    fn df_lines_with_spaces_are_read() {
+        assert_eq!(
+            parsed("/dev/disk3s1s1   971350180  13336440  31103996    31%    /"),
+            Some(("/".into(), 971350180, 13336440, 31103996))
+        );
+        assert_eq!(
+            parsed("map auto_home            0         0         0   100%    /System/Volumes/Data/home"),
+            Some(("/System/Volumes/Data/home".into(), 0, 0, 0))
+        );
+        assert_eq!(
+            parsed("//me@nas/My%20Files 100 40 60 40% /Volumes/My  Files"),
+            Some(("/Volumes/My  Files".into(), 100, 40, 60))
+        );
+    }
+
+    #[test]
+    fn unexpected_df_lines_are_skipped() {
+        for line in ["", "/dev/disk9", "/dev/disk9 1 2 3 4", "/dev/disk9 a b c 10% /x", "50% /x"] {
+            assert_eq!(parsed(line), None, "{line}");
+        }
+    }
 
     #[test]
     fn test_get_all_disks() {
