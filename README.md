@@ -57,7 +57,7 @@ Deleted files go to the macOS Trash by default (`cleanup.use_trash`), so a clean
 
 ### Scheduled Cleanup
 - Runs through a macOS LaunchAgent: daily, weekly, monthly or by a cron expression
-- You choose the tasks: dev artifacts, packages, Docker, system caches, browser caches, Trash
+- You choose the tasks: dev artifacts, packages, Docker, system logs, browser caches, Trash
 - Dev artifacts of projects changed in the last 30 days are spared (`cleanup.older_than_days`)
 
 ## CLI
@@ -130,8 +130,8 @@ enabled = false
 cron = "weekly"
 
 [schedule.tasks]
-clean_dev = false
-clean_packages = false
+clean_dev = true
+clean_packages = true
 clean_docker = false
 clean_system = false
 clean_browsers = false

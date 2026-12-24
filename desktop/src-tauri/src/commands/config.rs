@@ -62,7 +62,7 @@ pub fn get_config() -> Result<ConfigResponse, String> {
 /// Add a project directory
 #[tauri::command]
 pub fn add_project_dir(path: String) -> Result<ConfigResponse, String> {
-    let mut config = macpurge::load_config().unwrap_or_default();
+    let mut config = macpurge::load_config().map_err(|e| e.to_string())?;
     let path_buf = PathBuf::from(&path);
 
     // Check if already exists
@@ -124,7 +124,7 @@ pub struct ConfigResponse {
 /// Add a folder to the global exclude list (never scanned by any feature).
 #[tauri::command]
 pub fn add_excluded_dir(path: String) -> Result<ConfigResponse, String> {
-    let mut config = macpurge::load_config().unwrap_or_default();
+    let mut config = macpurge::load_config().map_err(|e| e.to_string())?;
     let path_buf = PathBuf::from(&path);
     let expanded = macpurge::expand_path(&path_buf);
 
@@ -158,7 +158,7 @@ pub fn remove_excluded_dir(path: String) -> Result<ConfigResponse, String> {
 /// Persist whether the first-launch permissions onboarding has been completed.
 #[tauri::command]
 pub fn set_onboarding_completed(value: bool) -> Result<(), String> {
-    let mut config = macpurge::load_config().unwrap_or_default();
+    let mut config = macpurge::load_config().map_err(|e| e.to_string())?;
     config.onboarding_completed = value;
     macpurge::save_config(&config).map_err(|e| e.to_string())
 }

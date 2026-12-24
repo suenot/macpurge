@@ -11,7 +11,7 @@ use crossterm::{
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use macpurge::UsageNode;
-use model::{App, Cmd, Item, Section};
+use model::{App, Cmd, Confirm, Item, Mode, Section};
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -22,6 +22,7 @@ enum Msg {
     Loaded(Section, Result<Vec<Item>, String>),
     Usage(Result<UsageNode, String>),
     Done { status: String, reload: Option<Section> },
+    Ask(Confirm),
 }
 
 struct Runtime {
@@ -58,7 +59,15 @@ impl Runtime {
                 });
             }
             Cmd::ToggleSchedule => self.spawn(|tx| {
-                let _ = tx.send(Msg::Done { status: loader::toggle_schedule(), reload: Some(Section::Schedule) });
+                let done = |status| Msg::Done { status, reload: Some(Section::Schedule) };
+                let _ = tx.send(match loader::toggle_schedule() {
+                    Ok(Some(question)) => Msg::Ask(question),
+                    Ok(None) => done("Schedule disabled".into()),
+                    Err(e) => done(format!("Failed: {e:#}")),
+                });
+            }),
+            Cmd::EnableSchedule { cron, tasks } => self.spawn(move |tx| {
+                let _ = tx.send(Msg::Done { status: loader::enable(&cron, &tasks), reload: Some(Section::Schedule) });
             }),
             Cmd::Commit(p) => self.git_task(app, p, loader::commit, "Committing…"),
             Cmd::Push(p) => self.git_task(app, p, loader::push, "Pushing…"),
@@ -100,6 +109,12 @@ impl Runtime {
             Msg::Usage(Err(e)) => {
                 app.loading.insert(Section::DiskUsage, false);
                 app.status = format!("Disk Usage: {e}");
+            }
+            Msg::Ask(question) => {
+                // The answer to an Enter in this section: not to be asked anywhere else.
+                if app.mode == Mode::Normal && app.section == Section::Schedule {
+                    app.mode = Mode::Confirm(question);
+                }
             }
             Msg::Done { status, reload } => {
                 app.status = status;

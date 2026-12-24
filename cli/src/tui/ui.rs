@@ -217,6 +217,10 @@ fn draw_confirm(f: &mut Frame, c: &Confirm) {
             (title, format!("{} item(s), {}.\n{note}", paths.len(), format_size(*size)))
         }
         Confirm::Archive { path } => ("Archive project", format!("{}\nZip it into the archive dir, then move the source to the Trash.", tilde(path))),
+        Confirm::EnableSchedule { cron, tasks } => (
+            "Enable schedule",
+            format!("{cron}: {}.\nIt cleans them each time without asking.", macpurge::task_names(tasks).join(", ")),
+        ),
     };
     let lines = vec![
         Line::from(""),

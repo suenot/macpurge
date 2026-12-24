@@ -1,6 +1,6 @@
 //! Blocking data loaders and operations. Run on worker threads, never on the UI thread.
 
-use super::model::{Item, Section};
+use super::model::{Confirm, Item, Section};
 use anyhow::Result;
 use macpurge::ops;
 use macpurge::utils::format_size;
@@ -145,7 +145,8 @@ pub fn load(section: Section) -> Result<Vec<Item>> {
             let row = |k: &str, v: String| Item { label: k.into(), detail: v, ..Default::default() };
             vec![
                 row("Status", if s.enabled { "enabled".into() } else { "disabled (press Enter to enable)".into() }),
-                row("Cron", s.cron),
+                row("Schedule", s.cron),
+                row("Tasks", task_names(&s.tasks).join(", ")),
                 row("Last run", s.last_run.unwrap_or_else(|| "never".into())),
                 row("LaunchAgent", s.plist_path),
             ]
@@ -232,27 +233,21 @@ pub fn clean(paths: &[PathBuf], dry_run: bool) -> String {
     s
 }
 
-pub fn toggle_schedule() -> String {
-    match get_schedule_status() {
-        Ok(s) if s.enabled => match disable_schedule() {
-            Ok(()) => "Schedule disabled".into(),
-            Err(e) => format!("Failed: {e}"),
-        },
-        Ok(_) => {
-            let tasks = ScheduleTasks {
-                clean_dev: true,
-                clean_packages: true,
-                clean_docker: true,
-                clean_system: true,
-                clean_browsers: true,
-                empty_trash: true,
-            };
-            match enable_schedule("0 3 * * 0", &tasks) {
-                Ok(()) => "Schedule enabled: Sundays 03:00".into(),
-                Err(e) => format!("Failed: {e}"),
-            }
-        }
-        Err(e) => format!("Failed: {e}"),
+/// Disable the schedule, or return the question to ask before enabling the last one.
+pub fn toggle_schedule() -> Result<Option<Confirm>> {
+    let status = get_schedule_status()?;
+    if status.enabled {
+        disable_schedule()?;
+        return Ok(None);
+    }
+    Ok(Some(Confirm::EnableSchedule { cron: status.cron, tasks: status.tasks }))
+}
+
+pub fn enable(cron: &str, tasks: &ScheduleTasks) -> String {
+    let enabled = std::env::current_exe().map_err(Into::into).and_then(|program| enable_schedule(cron, tasks, &program));
+    match enabled {
+        Ok(()) => format!("Schedule enabled: {cron}"),
+        Err(e) => format!("Failed: {e:#}"),
     }
 }
 

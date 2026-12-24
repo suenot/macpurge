@@ -214,7 +214,7 @@ pub fn scan_usage(root: &Path, on_disk: bool, cancel: &AtomicBool) -> Result<Usa
     if !root.exists() {
         bail!("Path does not exist: {}", root.display());
     }
-    let excluded = load_config().map(|c| crate::config::get_excluded_dirs(&c)).unwrap_or_default();
+    let excluded = get_excluded_dirs(&load_config()?);
     let opts = UsageScanOptions { on_disk, excluded, ..Default::default() };
     build_usage_tree(root, &opts, cancel, &mut |_| {})
 }

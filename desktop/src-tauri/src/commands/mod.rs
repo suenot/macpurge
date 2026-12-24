@@ -16,3 +16,14 @@ pub mod projects;
 pub mod usage;
 pub mod permissions;
 pub mod cli_install;
+
+/// Run blocking work (disk, launchd, child processes) off the main thread, so the
+/// window does not freeze.
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(result) => result.map_err(|e| format!("{e:#}")),
+        Err(e) => Err(e.to_string()),
+    }
+}

@@ -59,12 +59,14 @@ fn version_of(bin: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// The command line tool inside the app bundle.
+pub(crate) fn bundled_cli(app: &AppHandle) -> Option<PathBuf> {
+    let cli = app.path().resolve("resources/macpurge", BaseDirectory::Resource).ok()?;
+    cli.is_file().then_some(cli)
+}
+
 fn status(app: &AppHandle) -> CliStatus {
-    let bundled = app
-        .path()
-        .resolve("resources/macpurge", BaseDirectory::Resource)
-        .map(|p| p.is_file())
-        .unwrap_or(false);
+    let bundled = bundled_cli(app).is_some();
     let path_dirs = login_path();
     for dir in candidate_dirs() {
         let bin = dir.join("macpurge");
@@ -88,13 +90,7 @@ pub fn get_cli_status(app: AppHandle) -> CliStatus {
 
 #[tauri::command]
 pub fn install_cli(app: AppHandle) -> Result<CliStatus, String> {
-    let src = app
-        .path()
-        .resolve("resources/macpurge", BaseDirectory::Resource)
-        .map_err(|e| e.to_string())?;
-    if !src.is_file() {
-        return Err("This build does not include the CLI binary. Install it with: cargo install --git https://github.com/suenot/macpurge macpurge".into());
-    }
+    let src = bundled_cli(&app).ok_or("This build does not include the CLI binary. Install it with: cargo install --git https://github.com/suenot/macpurge macpurge")?;
 
     let path_dirs = login_path();
     // Prefer a writable directory that is already on PATH, then any writable one.

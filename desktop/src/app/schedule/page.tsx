@@ -21,6 +21,10 @@ import {
 } from '@/lib/tauri';
 import type { ScheduleStatus, ScheduleTasks, ScheduleRunResult } from '@/lib/types';
 import { formatBytes } from '@/lib/types';
+import { toMessage } from '@/lib/errors';
+import { useConfirmBeforeDelete } from '@/hooks/useConfirmBeforeDelete';
+import ConfirmDialog from '@/components/ui/ConfirmDialog';
+import ErrorMessage from '@/components/ui/ErrorMessage';
 
 const cronPresets = [
   { label: 'Daily', value: 'daily', description: 'Every day at 3:00 AM' },
@@ -29,12 +33,12 @@ const cronPresets = [
 ];
 
 const taskLabels: { key: keyof ScheduleTasks; label: string; description: string }[] = [
-  { key: 'clean_dev', label: 'Dev Caches', description: 'node_modules, target/, .venv' },
+  { key: 'clean_dev', label: 'Dev Artifacts', description: 'node_modules, target/, .venv of projects idle for a month' },
   { key: 'clean_packages', label: 'Package Caches', description: 'npm, cargo, pip, brew caches' },
-  { key: 'clean_docker', label: 'Docker', description: 'Dangling images and containers' },
-  { key: 'clean_system', label: 'System Caches', description: 'User and system cache dirs' },
+  { key: 'clean_docker', label: 'Docker', description: 'Dangling images and build cache' },
+  { key: 'clean_system', label: 'System Logs', description: 'Application logs in ~/Library/Logs' },
   { key: 'clean_browsers', label: 'Browser Caches', description: 'Chrome, Safari, Firefox caches' },
-  { key: 'empty_trash', label: 'Empty Trash', description: 'Clear ~/.Trash contents' },
+  { key: 'empty_trash', label: 'Empty Trash', description: 'Everything in the Trash, for good' },
 ];
 
 const defaultTasks: ScheduleTasks = {
@@ -52,6 +56,9 @@ export default function SchedulePage() {
   const [saving, setSaving] = useState(false);
   const [runningNow, setRunningNow] = useState(false);
   const [runResult, setRunResult] = useState<ScheduleRunResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmingRun, setConfirmingRun] = useState(false);
+  const confirmBeforeDelete = useConfirmBeforeDelete();
 
   const [selectedCron, setSelectedCron] = useState('weekly');
   const [tasks, setTasks] = useState<ScheduleTasks>(defaultTasks);
@@ -69,51 +76,39 @@ export default function SchedulePage() {
       if (s.cron) setSelectedCron(s.cron);
       setTasks(s.tasks);
     } catch (err) {
-      console.error('Failed to get schedule status:', err);
+      setError(toMessage(err));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleToggle = async () => {
-    if (!isTauri() || !status) return;
+  const change = async (action: () => Promise<void>) => {
     setSaving(true);
+    setError(null);
     try {
-      if (status.enabled) {
-        await disableSchedule();
-      } else {
-        await enableSchedule(selectedCron, tasks);
-      }
+      await action();
       await fetchStatus();
     } catch (err) {
-      console.error('Failed to toggle schedule:', err);
+      setError(toMessage(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const handleSave = async () => {
-    if (!isTauri()) return;
-    setSaving(true);
-    try {
-      await enableSchedule(selectedCron, tasks);
-      await fetchStatus();
-    } catch (err) {
-      console.error('Failed to save schedule:', err);
-    } finally {
-      setSaving(false);
-    }
-  };
+  const save = () => change(() => enableSchedule(selectedCron, tasks));
+  const toggle = () => (status?.enabled ? change(disableSchedule) : save());
 
-  const handleRunNow = async () => {
-    if (!isTauri()) return;
+  const runNow = async () => {
+    setConfirmingRun(false);
     setRunningNow(true);
     setRunResult(null);
+    setError(null);
     try {
-      const res = await runScheduleNow();
-      setRunResult(res);
+      setRunResult(await runScheduleNow(tasks));
+      // Only the last run: the ticks may not be saved yet.
+      setStatus(await getScheduleStatus());
     } catch (err) {
-      console.error('Run now failed:', err);
+      setError(toMessage(err));
     } finally {
       setRunningNow(false);
     }
@@ -123,7 +118,14 @@ export default function SchedulePage() {
     setTasks((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  if (loading) {
+  const chosenTasks = taskLabels.filter(({ key }) => tasks[key]);
+  const nothingChosen = chosenTasks.length === 0;
+  // A cron expression set in the command line tool stays available.
+  const schedules = !status || cronPresets.some((preset) => preset.value === status.cron)
+    ? cronPresets
+    : [...cronPresets, { label: 'Custom', value: status.cron, description: `Cron: ${status.cron}` }];
+
+  if (loading && !status) {
     return (
       <div className="flex items-center gap-3 text-slate-400 p-12">
         <Loader2 className="w-5 h-5 animate-spin" />
@@ -141,14 +143,27 @@ export default function SchedulePage() {
           <p className="text-slate-400 mt-1">Automate cleanup with macOS LaunchAgent</p>
         </div>
         <button
-          onClick={handleRunNow}
-          disabled={runningNow}
+          onClick={() => (confirmBeforeDelete ? setConfirmingRun(true) : runNow())}
+          disabled={runningNow || nothingChosen}
           className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white font-medium transition-all disabled:opacity-50"
         >
           {runningNow ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
           {runningNow ? 'Running...' : 'Run Now'}
         </button>
       </div>
+
+      {error && <ErrorMessage message={error} onDismiss={() => setError(null)} />}
+
+      {confirmingRun && (
+        <ConfirmDialog
+          title="Run the cleanup now?"
+          message={`It cleans: ${chosenTasks.map(({ label }) => label).join(', ')}.`}
+          note="Files go to the Trash unless Use Trash is off in Settings. Docker data and the contents of the Trash are removed for good."
+          confirmLabel="Run Now"
+          onCancel={() => setConfirmingRun(false)}
+          onConfirm={runNow}
+        />
+      )}
 
       {/* Run result */}
       {runResult && (
@@ -167,9 +182,11 @@ export default function SchedulePage() {
             </span>
           </div>
           {runResult.result.errors.length > 0 && (
-            <div className="flex items-center gap-2 mt-2 text-sm text-danger-400">
-              <AlertCircle className="w-4 h-4" />
-              {runResult.result.errors.length} error(s)
+            <div className="flex items-start gap-2 mt-2 text-sm text-danger-400">
+              <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+              <ul className="min-w-0 max-h-40 overflow-y-auto custom-scrollbar break-words">
+                {runResult.result.errors.map((message, i) => <li key={i}>{message}</li>)}
+              </ul>
             </div>
           )}
         </motion.div>
@@ -196,10 +213,13 @@ export default function SchedulePage() {
               </div>
             </div>
             <button
-              onClick={handleToggle}
-              disabled={saving}
+              onClick={toggle}
+              disabled={saving || !status || (!status.enabled && nothingChosen)}
+              role="switch"
+              aria-checked={status?.enabled ?? false}
+              aria-label="Auto Cleanup"
               className={clsx(
-                'relative w-14 h-7 rounded-full transition-all',
+                'relative w-14 h-7 rounded-full transition-all disabled:opacity-50',
                 status?.enabled ? 'bg-emerald-500' : 'bg-white/10'
               )}
             >
@@ -243,7 +263,7 @@ export default function SchedulePage() {
             Schedule
           </h3>
           <div className="space-y-2">
-            {cronPresets.map((preset) => (
+            {schedules.map((preset) => (
               <label
                 key={preset.value}
                 className={clsx(
@@ -305,12 +325,12 @@ export default function SchedulePage() {
         {/* Save button */}
         <div className="pt-4 border-t border-white/5">
           <button
-            onClick={handleSave}
-            disabled={saving}
+            onClick={save}
+            disabled={saving || nothingChosen}
             className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white font-medium transition-all disabled:opacity-50"
           >
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
-            Save & Enable Schedule
+            {status?.enabled ? 'Save Schedule' : 'Save & Enable Schedule'}
           </button>
         </div>
       </div>

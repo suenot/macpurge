@@ -21,6 +21,8 @@ All notable changes to MacPurge (CLI and desktop app) are listed here. The forma
 - `apps remnants` lists the files it found and leaves out everything of vendors whose software is still on the Mac.
 - Xcode Archives, simulators and Android emulators are no longer called safe: `clean devtools` skips them, and the desktop app marks them "check first".
 - The age of a dev artifact is the last change of its project or of any file in it, not the date of the folder.
+- `schedule enable` shows what it will clean and asks first, unless `--yes` is given. `--tasks` chooses the tasks; a new schedule is weekly and cleans dev artifacts and package caches, no longer everything. The terminal UI asks too.
+- "Run Now" on the Schedule page runs the tasks that are ticked, saved or not, after a confirmation.
 - A commit from MacPurge is refused when a new or changed file looks like it holds keys or passwords.
 
 ### Fixed
@@ -43,6 +45,10 @@ All notable changes to MacPurge (CLI and desktop app) are listed here. The forma
 - Zip archives keep the executable bit, accept files over 4 GB and can be made from an empty project.
 - "Delete project" in the desktop app respects the Trash setting.
 - The Projects screen shows archive and restore errors, project sizes and git states that arrive late.
+- A schedule enabled in the desktop app runs the cleanup instead of opening the app, and a changed schedule takes effect at once. **Enable your schedule once more after the update** to get both.
+- Weekly and monthly cron expressions run on their day instead of every day, and a schedule that cannot be read is an error.
+- A config file with a mistake is reported with the line. Before, the app could replace it with an empty one and scan excluded folders.
+- The Schedule page shows errors, and names the Docker and log tasks after what they clean.
 - Dialogs are opaque, so the page behind no longer shows through the text.
 
 ## [0.1.1] - 2026-11-11
