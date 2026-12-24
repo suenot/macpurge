@@ -1,6 +1,6 @@
 [package]
 name = "macpurge-desktop"
-version = "0.1.1"
+version = "0.2.0"
 description = "MacPurge Desktop App - Disk cleanup for developers"
 authors = ["Evgeny <github.com/suenot>"]
 edition = "2021"

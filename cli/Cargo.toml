@@ -1,6 +1,6 @@
 [package]
 name = "macpurge"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 authors = ["Evgeny <github.com/suenot>"]
 description = "CLI tool for cleaning macOS disk space"
@@ -22,7 +22,7 @@ hostname = "0.4.2"
 toml = "0.8"
 plist = "1"
 which = "6.0"
-zip = "2.2"
+zip = "9.0.5"
 
 # Move files to the macOS Trash (reversible deletes) instead of hard-deleting
 trash = "5"

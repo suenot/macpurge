@@ -372,7 +372,7 @@ fn verify(zip_path: &Path, entries: usize, bytes: u64) -> Result<()> {
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
         let n = std::io::copy(&mut entry, &mut std::io::sink())
-            .with_context(|| format!("The new archive is damaged at {}", entry.name()))?;
+            .with_context(|| format!("The new archive is damaged at {}", entry.name().unwrap_or_default()))?;
         if !is_symlink(entry.unix_mode()) {
             read += n;
         }
@@ -404,7 +404,7 @@ fn unpack(zip_path: &Path, dest: &Path, on_step: OnStep) -> Result<()> {
     let mut total = 0;
     for i in 0..archive.len() {
         let entry = archive.by_index_raw(i)?;
-        entry_path(dest, entry.name())?;
+        entry_path(dest, &entry.name()?)?;
         total += entry.size();
     }
     let mut progress = Progress::new(on_step, ArchiveStep::Extracting, total);
@@ -413,7 +413,7 @@ fn unpack(zip_path: &Path, dest: &Path, on_step: OnStep) -> Result<()> {
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        let path = entry_path(dest, entry.name())?;
+        let path = entry_path(dest, &entry.name()?)?;
         let mode = entry.unix_mode();
         if entry.is_dir() {
             fs::create_dir_all(&path)?;
