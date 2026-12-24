@@ -1,7 +1,7 @@
 //! Project management commands with background size scanning
 
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use macpurge::{archive, ops, ArchiveStep};
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter};
 
 // ── Event payloads ───────────────────────────────
@@ -30,10 +30,23 @@ pub struct PushRemoteResult {
 #[derive(Clone, serde::Serialize)]
 pub struct ArchiveProgressPayload {
     pub project_name: String,
-    pub status: String, // "cleaning_artifacts", "compressing", "copying", "deleting_source", "completed", "error", "extracting"
+    pub status: &'static str, // "compressing", "extracting", "deleting_source", "completed", "error"
     pub bytes_copied: u64,
     pub total_bytes: u64,
     pub error: Option<String>,
+}
+
+/// What an archive or restore run did. One failure does not stop the others.
+#[derive(Default, serde::Serialize)]
+pub struct ArchiveOutcome {
+    pub done: Vec<String>,
+    pub errors: Vec<ArchiveError>,
+}
+
+#[derive(serde::Serialize)]
+pub struct ArchiveError {
+    pub name: String,
+    pub error: String,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -105,22 +118,12 @@ pub async fn calculate_group_size(app: AppHandle, path: String) -> Result<(), St
         let (total_size, _) = macpurge::calculate_dir_size(&path_buf);
 
         // Sum artifact sizes across child projects
-        let mut total_artifact_size: u64 = 0;
-        if let Ok(entries) = std::fs::read_dir(&path_buf) {
-            for entry in entries.flatten() {
-                let child_path = entry.path();
-                if child_path.is_dir() {
-                    let project_type = macpurge::ProjectType::detect(&child_path);
-                    for artifact_dir in project_type.artifact_dirs() {
-                        let artifact_path = child_path.join(artifact_dir);
-                        if artifact_path.exists() {
-                            let (size, _) = macpurge::calculate_dir_size(&artifact_path);
-                            total_artifact_size += size;
-                        }
-                    }
-                }
-            }
-        }
+        let children = std::fs::read_dir(&path_buf).into_iter().flatten().flatten();
+        let total_artifact_size = children
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .map(|p| macpurge::artifact_size(&p))
+            .sum();
 
         let _ = app.emit("group-size-calculated", GroupSizePayload {
             path,
@@ -160,505 +163,90 @@ pub async fn calculate_project_size(app: AppHandle, path: String) -> Result<(), 
     .map_err(|e| e.to_string())?
 }
 
-/// Archive selected projects to archive_dir with optional artifact cleaning and zip compression
-#[tauri::command]
-pub async fn archive_projects(
-    app: AppHandle,
+/// Run `job` for every path, report progress as events and collect the results.
+fn run_archive_jobs(
+    app: &AppHandle,
     paths: Vec<String>,
-) -> Result<Vec<String>, String> {
-    let app = app.clone();
-    tokio::task::spawn_blocking(move || {
-    let config = macpurge::load_config().map_err(|e| e.to_string())?;
-    let archive_dir = config
-        .archive_dir
-        .as_ref()
-        .map(|p| macpurge::expand_path(p))
-        .ok_or("Archive directory not configured. Set it in Settings.")?;
-
-    if !archive_dir.exists() {
-        return Err(format!(
-            "Archive directory does not exist: {}",
-            archive_dir.display()
-        ));
-    }
-
-    let clean_artifacts = config.archive.clean_artifacts_before_archive;
-    let compress_zip = config.archive.compress_to_zip;
-
-    let mut archived = Vec::new();
-
-    for path_str in &paths {
-        let source = PathBuf::from(path_str);
-        let project_name = source
+    job: impl Fn(&Path, archive::OnStep) -> anyhow::Result<()>,
+) -> ArchiveOutcome {
+    let mut outcome = ArchiveOutcome::default();
+    for path in paths {
+        let name = Path::new(&path)
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-
-        // Detect project type before cleaning (source still intact)
-        let project_type = macpurge::ProjectType::detect(&source);
-
-        // Step 1: Clean dev artifacts if enabled
-        if clean_artifacts {
-            let _ = app.emit(
-                "archive-progress",
-                ArchiveProgressPayload {
-                    project_name: project_name.clone(),
-                    status: "cleaning_artifacts".to_string(),
-                    bytes_copied: 0,
-                    total_bytes: 0,
-                    error: None,
-                },
-            );
-            macpurge::clean_artifacts_from_project(&source);
-        }
-
-        // Step 2: Archive (zip or copy)
-        if compress_zip {
-            let dest = macpurge::unique_zip_dest_path(&archive_dir, &project_name);
-
-            let _ = app.emit(
-                "archive-progress",
-                ArchiveProgressPayload {
-                    project_name: project_name.clone(),
-                    status: "compressing".to_string(),
-                    bytes_copied: 0,
-                    total_bytes: 0,
-                    error: None,
-                },
-            );
-
-            match macpurge::compress_dir_to_zip(&source, &dest) {
-                // `compress_dir_to_zip` only returns Ok after re-opening and
-                // validating the archive (see `verify_zip`), so reaching this
-                // arm means the zip is complete and the source is safe to move.
-                Ok(zip_size) => {
-                    // Emit: deleting source
-                    let _ = app.emit(
-                        "archive-progress",
-                        ArchiveProgressPayload {
-                            project_name: project_name.clone(),
-                            status: "deleting_source".to_string(),
-                            bytes_copied: zip_size,
-                            total_bytes: zip_size,
-                            error: None,
-                        },
-                    );
-
-                    // Move the source to Trash (recoverable) rather than a hard
-                    // delete, and only after archive verification succeeded.
-                    if let Err(e) = macpurge::remove_path(&source, false, true) {
-                        let _ = std::fs::remove_file(&dest);
-                        let _ = app.emit(
-                            "archive-progress",
-                            ArchiveProgressPayload {
-                                project_name: project_name.clone(),
-                                status: "error".to_string(),
-                                bytes_copied: 0,
-                                total_bytes: zip_size,
-                                error: Some(format!("Failed to remove source: {}", e)),
-                            },
-                        );
-                        continue;
-                    }
-
-                    // Update manifest
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(0);
-
-                    let mut manifest = macpurge::load_archive_manifest(&archive_dir)
-                        .unwrap_or(macpurge::ArchiveManifest {
-                            version: 1,
-                            entries: Vec::new(),
-                        });
-
-                    manifest.entries.push(macpurge::ArchivedProjectEntry {
-                        name: project_name.clone(),
-                        original_path: source.clone(),
-                        archived_path: dest.clone(),
-                        archived_at: now,
-                        size_bytes: zip_size,
-                        project_type,
-                        archive_format: Some("zip".to_string()),
-                    });
-
-                    let _ = macpurge::save_archive_manifest(&archive_dir, &manifest);
-
-                    let _ = app.emit(
-                        "archive-progress",
-                        ArchiveProgressPayload {
-                            project_name: project_name.clone(),
-                            status: "completed".to_string(),
-                            bytes_copied: zip_size,
-                            total_bytes: zip_size,
-                            error: None,
-                        },
-                    );
-
-                    archived.push(path_str.clone());
-                }
-                Err(e) => {
-                    let _ = std::fs::remove_file(&dest);
-                    let _ = app.emit(
-                        "archive-progress",
-                        ArchiveProgressPayload {
-                            project_name: project_name.clone(),
-                            status: "error".to_string(),
-                            bytes_copied: 0,
-                            total_bytes: 0,
-                            error: Some(e.to_string()),
-                        },
-                    );
-                }
+            .unwrap_or_else(|| path.clone());
+        let emit = |status, bytes_copied, total_bytes, error| {
+            let payload = ArchiveProgressPayload {
+                project_name: name.clone(),
+                status,
+                bytes_copied,
+                total_bytes,
+                error,
+            };
+            let _ = app.emit("archive-progress", payload);
+        };
+        let result = job(Path::new(&path), &|step, done, total| {
+            let status = match step {
+                ArchiveStep::Compressing => "compressing",
+                ArchiveStep::Extracting => "extracting",
+                ArchiveStep::MovingToTrash => "deleting_source",
+            };
+            emit(status, done, total, None);
+        });
+        match result {
+            Ok(()) => {
+                emit("completed", 0, 0, None);
+                outcome.done.push(path);
             }
-        } else {
-            // Legacy: copy directory
-            let dest = macpurge::unique_dest_path(&archive_dir, &project_name);
-
-            let _ = app.emit(
-                "archive-progress",
-                ArchiveProgressPayload {
-                    project_name: project_name.clone(),
-                    status: "copying".to_string(),
-                    bytes_copied: 0,
-                    total_bytes: 0,
-                    error: None,
-                },
-            );
-
-            match macpurge::copy_dir_recursive(&source, &dest) {
-                Ok(bytes) => {
-                    let _ = app.emit(
-                        "archive-progress",
-                        ArchiveProgressPayload {
-                            project_name: project_name.clone(),
-                            status: "deleting_source".to_string(),
-                            bytes_copied: bytes,
-                            total_bytes: bytes,
-                            error: None,
-                        },
-                    );
-
-                    if let Err(e) = std::fs::remove_dir_all(&source) {
-                        let _ = std::fs::remove_dir_all(&dest);
-                        let _ = app.emit(
-                            "archive-progress",
-                            ArchiveProgressPayload {
-                                project_name: project_name.clone(),
-                                status: "error".to_string(),
-                                bytes_copied: 0,
-                                total_bytes: bytes,
-                                error: Some(format!("Failed to remove source: {}", e)),
-                            },
-                        );
-                        continue;
-                    }
-
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(0);
-
-                    let mut manifest = macpurge::load_archive_manifest(&archive_dir)
-                        .unwrap_or(macpurge::ArchiveManifest {
-                            version: 1,
-                            entries: Vec::new(),
-                        });
-
-                    manifest.entries.push(macpurge::ArchivedProjectEntry {
-                        name: project_name.clone(),
-                        original_path: source.clone(),
-                        archived_path: dest.clone(),
-                        archived_at: now,
-                        size_bytes: bytes,
-                        project_type,
-                        archive_format: Some("directory".to_string()),
-                    });
-
-                    let _ = macpurge::save_archive_manifest(&archive_dir, &manifest);
-
-                    let _ = app.emit(
-                        "archive-progress",
-                        ArchiveProgressPayload {
-                            project_name: project_name.clone(),
-                            status: "completed".to_string(),
-                            bytes_copied: bytes,
-                            total_bytes: bytes,
-                            error: None,
-                        },
-                    );
-
-                    archived.push(path_str.clone());
-                }
-                Err(e) => {
-                    let _ = std::fs::remove_dir_all(&dest);
-                    let _ = app.emit(
-                        "archive-progress",
-                        ArchiveProgressPayload {
-                            project_name: project_name.clone(),
-                            status: "error".to_string(),
-                            bytes_copied: 0,
-                            total_bytes: 0,
-                            error: Some(e.to_string()),
-                        },
-                    );
-                }
+            Err(e) => {
+                let error = format!("{e:#}");
+                emit("error", 0, 0, Some(error.clone()));
+                outcome.errors.push(ArchiveError { name, error });
             }
         }
     }
+    outcome
+}
 
-    Ok::<_, String>(archived)
+/// Archive the selected projects. See [`macpurge::archive`].
+#[tauri::command]
+pub async fn archive_projects(app: AppHandle, paths: Vec<String>) -> Result<ArchiveOutcome, String> {
+    tokio::task::spawn_blocking(move || {
+        let archive_dir = ops::archive_dir().map_err(|e| e.to_string())?;
+        let config = macpurge::load_config().map_err(|e| e.to_string())?;
+        let skip_artifacts = config.archive.clean_artifacts_before_archive;
+        Ok(run_archive_jobs(&app, paths, |path, on_step| {
+            archive::archive_project(&archive_dir, path, skip_artifacts, on_step).map(|_| ())
+        }))
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// List archived projects from archive_dir manifest
+/// List archived projects whose archive still exists
 #[tauri::command]
 pub async fn list_archived_projects() -> Result<Vec<macpurge::ArchivedProjectEntry>, String> {
     let config = macpurge::load_config().map_err(|e| e.to_string())?;
-    let archive_dir = match config.archive_dir.as_ref() {
-        Some(p) => macpurge::expand_path(p),
-        None => return Ok(Vec::new()),
-    };
-
-    if !archive_dir.exists() {
-        return Ok(Vec::new());
+    match config.archive_dir.as_ref().map(macpurge::expand_path) {
+        Some(dir) if dir.exists() => existing_archives(&dir),
+        _ => Ok(Vec::new()),
     }
-
-    let manifest = macpurge::load_archive_manifest(&archive_dir)
-        .unwrap_or_default();
-
-    // Filter to only entries whose archived_path still exists
-    let existing: Vec<_> = manifest
-        .entries
-        .into_iter()
-        .filter(|e| e.archived_path.exists())
-        .collect();
-
-    Ok(existing)
 }
 
-/// Restore archived projects back to original location (supports both zip and directory)
+fn existing_archives(archive_dir: &Path) -> Result<Vec<macpurge::ArchivedProjectEntry>, String> {
+    let mut entries = archive::load_manifest(archive_dir).map_err(|e| format!("{e:#}"))?.entries;
+    entries.retain(|e| e.archived_path.exists());
+    Ok(entries)
+}
+
+/// Restore archived projects to their original location
 #[tauri::command]
-pub async fn restore_projects(
-    app: AppHandle,
-    archived_paths: Vec<String>,
-) -> Result<Vec<String>, String> {
-    let app = app.clone();
+pub async fn restore_projects(app: AppHandle, archived_paths: Vec<String>) -> Result<ArchiveOutcome, String> {
     tokio::task::spawn_blocking(move || {
-    let config = macpurge::load_config().map_err(|e| e.to_string())?;
-    let archive_dir = config
-        .archive_dir
-        .as_ref()
-        .map(|p| macpurge::expand_path(p))
-        .ok_or("Archive directory not configured")?;
-
-    if !archive_dir.exists() {
-        return Err("Archive directory not found".to_string());
-    }
-
-    let mut manifest = macpurge::load_archive_manifest(&archive_dir)
-        .unwrap_or_default();
-
-    let mut restored = Vec::new();
-
-    for archived_path_str in &archived_paths {
-        let archived_path = PathBuf::from(archived_path_str);
-
-        // Find the manifest entry for this path
-        let entry = manifest
-            .entries
-            .iter()
-            .find(|e| e.archived_path == archived_path)
-            .cloned();
-
-        let entry = match entry {
-            Some(e) => e,
-            None => continue,
-        };
-
-        let dest = &entry.original_path;
-        let project_name = entry.name.clone();
-        let is_zip = entry.archive_format.as_deref() == Some("zip")
-            || archived_path.extension().map_or(false, |ext| ext == "zip");
-
-        // Check if original location already exists
-        if dest.exists() {
-            let _ = app.emit(
-                "archive-progress",
-                ArchiveProgressPayload {
-                    project_name: project_name.clone(),
-                    status: "error".to_string(),
-                    bytes_copied: 0,
-                    total_bytes: entry.size_bytes,
-                    error: Some(format!(
-                        "Original location already exists: {}",
-                        dest.display()
-                    )),
-                },
-            );
-            continue;
-        }
-
-        // Ensure parent directory exists
-        if let Some(parent) = dest.parent() {
-            if !parent.exists() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-        }
-
-        if is_zip {
-            // Restore from zip archive
-            let _ = app.emit(
-                "archive-progress",
-                ArchiveProgressPayload {
-                    project_name: project_name.clone(),
-                    status: "extracting".to_string(),
-                    bytes_copied: 0,
-                    total_bytes: entry.size_bytes,
-                    error: None,
-                },
-            );
-
-            match macpurge::extract_zip_to_dir(&archived_path, dest) {
-                Ok(bytes) => {
-                    let _ = app.emit(
-                        "archive-progress",
-                        ArchiveProgressPayload {
-                            project_name: project_name.clone(),
-                            status: "deleting_source".to_string(),
-                            bytes_copied: bytes,
-                            total_bytes: bytes,
-                            error: None,
-                        },
-                    );
-
-                    if let Err(e) = std::fs::remove_file(&archived_path) {
-                        let _ = std::fs::remove_dir_all(dest);
-                        let _ = app.emit(
-                            "archive-progress",
-                            ArchiveProgressPayload {
-                                project_name: project_name.clone(),
-                                status: "error".to_string(),
-                                bytes_copied: 0,
-                                total_bytes: bytes,
-                                error: Some(format!("Failed to remove archive zip: {}", e)),
-                            },
-                        );
-                        continue;
-                    }
-
-                    manifest
-                        .entries
-                        .retain(|e| e.archived_path != archived_path);
-                    let _ = macpurge::save_archive_manifest(&archive_dir, &manifest);
-
-                    let _ = app.emit(
-                        "archive-progress",
-                        ArchiveProgressPayload {
-                            project_name: project_name.clone(),
-                            status: "completed".to_string(),
-                            bytes_copied: bytes,
-                            total_bytes: bytes,
-                            error: None,
-                        },
-                    );
-
-                    restored.push(archived_path_str.clone());
-                }
-                Err(e) => {
-                    let _ = std::fs::remove_dir_all(dest);
-                    let _ = app.emit(
-                        "archive-progress",
-                        ArchiveProgressPayload {
-                            project_name: project_name.clone(),
-                            status: "error".to_string(),
-                            bytes_copied: 0,
-                            total_bytes: 0,
-                            error: Some(e.to_string()),
-                        },
-                    );
-                }
-            }
-        } else {
-            // Restore from directory (legacy)
-            let _ = app.emit(
-                "archive-progress",
-                ArchiveProgressPayload {
-                    project_name: project_name.clone(),
-                    status: "copying".to_string(),
-                    bytes_copied: 0,
-                    total_bytes: entry.size_bytes,
-                    error: None,
-                },
-            );
-
-            match macpurge::copy_dir_recursive(&archived_path, dest) {
-                Ok(bytes) => {
-                    let _ = app.emit(
-                        "archive-progress",
-                        ArchiveProgressPayload {
-                            project_name: project_name.clone(),
-                            status: "deleting_source".to_string(),
-                            bytes_copied: bytes,
-                            total_bytes: bytes,
-                            error: None,
-                        },
-                    );
-
-                    if let Err(e) = std::fs::remove_dir_all(&archived_path) {
-                        let _ = std::fs::remove_dir_all(dest);
-                        let _ = app.emit(
-                            "archive-progress",
-                            ArchiveProgressPayload {
-                                project_name: project_name.clone(),
-                                status: "error".to_string(),
-                                bytes_copied: 0,
-                                total_bytes: bytes,
-                                error: Some(format!("Failed to remove archive copy: {}", e)),
-                            },
-                        );
-                        continue;
-                    }
-
-                    manifest
-                        .entries
-                        .retain(|e| e.archived_path != archived_path);
-                    let _ = macpurge::save_archive_manifest(&archive_dir, &manifest);
-
-                    let _ = app.emit(
-                        "archive-progress",
-                        ArchiveProgressPayload {
-                            project_name: project_name.clone(),
-                            status: "completed".to_string(),
-                            bytes_copied: bytes,
-                            total_bytes: bytes,
-                            error: None,
-                        },
-                    );
-
-                    restored.push(archived_path_str.clone());
-                }
-                Err(e) => {
-                    let _ = std::fs::remove_dir_all(dest);
-                    let _ = app.emit(
-                        "archive-progress",
-                        ArchiveProgressPayload {
-                            project_name: project_name.clone(),
-                            status: "error".to_string(),
-                            bytes_copied: 0,
-                            total_bytes: 0,
-                            error: Some(e.to_string()),
-                        },
-                    );
-                }
-            }
-        }
-    }
-
-    Ok::<_, String>(restored)
+        let archive_dir = ops::archive_dir().map_err(|e| e.to_string())?;
+        Ok(run_archive_jobs(&app, archived_paths, |path, on_step| {
+            archive::restore_project(&archive_dir, path, on_step).map(|_| ())
+        }))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -676,14 +264,8 @@ pub async fn get_archive_status() -> Result<ArchiveStatusResponse, String> {
 
     let (exists, total_size, project_count) = match &archive_path {
         Some(p) if p.exists() => {
-            let manifest = macpurge::load_archive_manifest(p).unwrap_or_default();
-            let total: u64 = manifest.entries.iter().map(|e| e.size_bytes).sum();
-            let count = manifest
-                .entries
-                .iter()
-                .filter(|e| e.archived_path.exists())
-                .count();
-            (true, total, count)
+            let archives = existing_archives(p)?;
+            (true, archives.iter().map(|e| e.size_bytes).sum(), archives.len())
         }
         _ => (false, 0, 0),
     };
@@ -704,7 +286,6 @@ pub async fn get_archive_config() -> Result<ArchiveConfigResponse, String> {
     Ok(ArchiveConfigResponse {
         scan_batch_size: config.archive.scan_batch_size,
         clean_artifacts_before_archive: config.archive.clean_artifacts_before_archive,
-        compress_to_zip: config.archive.compress_to_zip,
     })
 }
 
@@ -714,7 +295,6 @@ pub async fn save_archive_config(archive_config: ArchiveConfigInput) -> Result<(
     let mut config = macpurge::load_config().map_err(|e| e.to_string())?;
     config.archive.scan_batch_size = archive_config.scan_batch_size;
     config.archive.clean_artifacts_before_archive = archive_config.clean_artifacts_before_archive;
-    config.archive.compress_to_zip = archive_config.compress_to_zip;
     macpurge::save_config(&config).map_err(|e| e.to_string())
 }
 
@@ -722,33 +302,30 @@ pub async fn save_archive_config(archive_config: ArchiveConfigInput) -> Result<(
 pub struct ArchiveConfigResponse {
     pub scan_batch_size: usize,
     pub clean_artifacts_before_archive: bool,
-    pub compress_to_zip: bool,
 }
 
 #[derive(Clone, serde::Deserialize)]
 pub struct ArchiveConfigInput {
     pub scan_batch_size: usize,
     pub clean_artifacts_before_archive: bool,
-    pub compress_to_zip: bool,
 }
 
 // ── Project management actions ───────────────────
 
-/// Delete a project directory permanently
+/// Remove a project folder. It goes to the Trash unless the user turned that off.
 #[tauri::command]
 pub async fn delete_project(path: String) -> Result<(), String> {
-    let path_buf = PathBuf::from(&path);
-    if !path_buf.exists() {
-        return Err("Path does not exist".to_string());
-    }
-    if !path_buf.is_dir() {
-        return Err("Path is not a directory".to_string());
-    }
-    // Guard against deleting a protected location (e.g. a crafted or symlinked
-    // path from the frontend). Validate before the recursive delete.
-    let path_buf = macpurge::validate_delete_target(&path_buf).map_err(|e| e.to_string())?;
-    std::fs::remove_dir_all(&path_buf)
-        .map_err(|e| format!("Failed to delete project: {}", e))
+    tokio::task::spawn_blocking(move || {
+        let path = PathBuf::from(path);
+        if !path.is_dir() {
+            return Err("Project folder not found".to_string());
+        }
+        macpurge::remove_path(&path, false, ops::use_trash())
+            .map(|_| ())
+            .map_err(|e| format!("Failed to delete project: {e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Open a project folder in Finder (macOS)

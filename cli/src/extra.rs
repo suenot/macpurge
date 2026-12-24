@@ -38,7 +38,7 @@ pub enum ProjectsAction {
     },
     /// List archived projects
     Archives,
-    /// Restore an archived project by name
+    /// Restore an archived project by project name or archive file name
     Restore { name: String },
     /// Move a project to the Trash
     Delete {
@@ -217,7 +217,8 @@ pub fn cmd_projects(action: ProjectsAction) -> Result<()> {
         ProjectsAction::Archives => {
             let list = ops::list_archives()?;
             for e in &list {
-                println!("{:>10}  {}  {}", format_size(e.size_bytes), e.name.bold(), e.original_path.display().to_string().dimmed());
+                let file = e.archived_path.file_name().unwrap_or_default().to_string_lossy();
+                println!("{:>10}  {}  {}", format_size(e.size_bytes), file.bold(), e.original_path.display().to_string().dimmed());
             }
             println!("\n{} archived project(s)", list.len());
         }

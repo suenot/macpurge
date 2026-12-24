@@ -1,16 +1,16 @@
 //! Project scanner module
 //!
 //! Scans configured project directories for projects, detects project types,
-//! analyzes VCS status, and supports archiving/restoring projects.
+//! and reads git status. Archiving lives in `crate::archive`.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{Read as IoRead, Write as IoWrite};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 
 use crate::scanner::directory::calculate_dir_size;
+use crate::scanner::file_types::FileType;
 
 /// Type of project detected by marker files
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -90,25 +90,6 @@ impl ProjectType {
             ProjectType::Unknown => "Unknown",
         }
     }
-
-    /// Known artifact directory names for this project type
-    pub fn artifact_dirs(&self) -> &[&str] {
-        match self {
-            ProjectType::Node => &["node_modules", ".next", ".nuxt", "dist", ".output"],
-            ProjectType::Rust => &["target"],
-            ProjectType::Go => &["vendor"],
-            ProjectType::Python => &["venv", ".venv", "__pycache__", ".tox", "dist", "*.egg-info"],
-            ProjectType::Java => &["target", "build", ".gradle"],
-            ProjectType::DotNet => &["bin", "obj"],
-            ProjectType::Ruby => &["vendor/bundle"],
-            ProjectType::Php => &["vendor"],
-            ProjectType::Elixir => &["_build", "deps"],
-            ProjectType::Haskell => &[".stack-work"],
-            ProjectType::Swift => &[".build", "DerivedData"],
-            ProjectType::Dart => &[".dart_tool", "build"],
-            ProjectType::Unknown => &[],
-        }
-    }
 }
 
 /// Information about a single project
@@ -169,27 +150,6 @@ pub struct GitStatus {
     pub uncommitted_count: u32,
     pub current_branch: Option<String>,
     pub remotes: Vec<GitRemoteStatus>,
-}
-
-/// Archived project manifest entry
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ArchivedProjectEntry {
-    pub name: String,
-    pub original_path: PathBuf,
-    pub archived_path: PathBuf,
-    pub archived_at: i64,
-    pub size_bytes: u64,
-    pub project_type: ProjectType,
-    /// Archive format: "zip" or "directory". None = legacy (directory).
-    #[serde(default)]
-    pub archive_format: Option<String>,
-}
-
-/// The manifest file stored in the archive directory
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ArchiveManifest {
-    pub version: u32,
-    pub entries: Vec<ArchivedProjectEntry>,
 }
 
 /// Project scanner for enumerating and analyzing projects
@@ -391,18 +351,7 @@ impl ProjectScanner {
     pub fn calculate_project_size(path: &Path) -> (u64, u64) {
         let (total_size, _) = calculate_dir_size(path);
 
-        let project_type = ProjectType::detect(path);
-        let mut artifact_size: u64 = 0;
-
-        for artifact_dir in project_type.artifact_dirs() {
-            let artifact_path = path.join(artifact_dir);
-            if artifact_path.exists() {
-                let (size, _) = calculate_dir_size(&artifact_path);
-                artifact_size += size;
-            }
-        }
-
-        (total_size, artifact_size)
+        (total_size, artifact_size(path))
     }
 
     /// Get last git commit time via `git log -1 --format=%ct`
@@ -594,70 +543,6 @@ impl ProjectScanner {
     }
 }
 
-/// Load archive manifest from archive directory
-pub fn load_archive_manifest(archive_dir: &Path) -> Option<ArchiveManifest> {
-    let manifest_path = archive_dir.join(".macpurge-archive.json");
-    if !manifest_path.exists() {
-        return None;
-    }
-
-    let content = fs::read_to_string(&manifest_path).ok()?;
-    serde_json::from_str(&content).ok()
-}
-
-/// Save archive manifest to archive directory
-pub fn save_archive_manifest(archive_dir: &Path, manifest: &ArchiveManifest) -> anyhow::Result<()> {
-    let manifest_path = archive_dir.join(".macpurge-archive.json");
-    let content = serde_json::to_string_pretty(manifest)?;
-    fs::write(&manifest_path, content)?;
-    Ok(())
-}
-
-/// Copy a directory recursively, returns total bytes copied
-pub fn copy_dir_recursive(src: &Path, dest: &Path) -> anyhow::Result<u64> {
-    fs::create_dir_all(dest)?;
-    let mut total_bytes: u64 = 0;
-
-    for entry in walkdir::WalkDir::new(src).min_depth(1) {
-        let entry = entry?;
-        let relative = entry.path().strip_prefix(src)?;
-        let target = dest.join(relative);
-
-        if entry.file_type().is_dir() {
-            fs::create_dir_all(&target)?;
-        } else if entry.file_type().is_file() {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let bytes = fs::copy(entry.path(), &target)?;
-            total_bytes += bytes;
-        } else if entry.file_type().is_symlink() {
-            let link_target = fs::read_link(entry.path())?;
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&link_target, &target)?;
-        }
-    }
-
-    Ok(total_bytes)
-}
-
-/// Generate a unique destination path by appending _2, _3, etc. if needed
-pub fn unique_dest_path(archive_dir: &Path, name: &str) -> PathBuf {
-    let mut dest = archive_dir.join(name);
-    if !dest.exists() {
-        return dest;
-    }
-
-    let mut counter = 2u32;
-    loop {
-        dest = archive_dir.join(format!("{}_{}", name, counter));
-        if !dest.exists() {
-            return dest;
-        }
-        counter += 1;
-    }
-}
-
 /// Create a ProjectInfo from scanned directory data
 fn make_project_info(name: String, path: PathBuf, project_type: ProjectType, has_git: bool) -> ProjectInfo {
     let last_modified = get_dir_mtime(&path);
@@ -674,11 +559,6 @@ fn make_project_info(name: String, path: PathBuf, project_type: ProjectType, has
 }
 
 // ── Helper functions ─────────────────────────────
-
-/// Whether a zip entry's unix mode marks it as a symlink (S_IFLNK).
-fn is_symlink_mode(mode: Option<u32>) -> bool {
-    matches!(mode, Some(m) if m & 0o170000 == 0o120000)
-}
 
 /// Count commits in a git revision range (e.g., "origin/main..HEAD")
 fn git_rev_count(path_str: &str, range: &str) -> u32 {
@@ -755,216 +635,16 @@ fn get_dir_mtime(path: &Path) -> Option<i64> {
     latest
 }
 
-/// Compress a directory into a .zip file, returns total bytes written.
-///
-/// Symlinks are stored as real symlink entries (the link TARGET is recorded,
-/// not followed) so that archiving never silently drops data reachable only
-/// through a symlink. After writing, the produced archive is re-opened and
-/// validated via `verify_zip` so the caller can safely delete the source.
-pub fn compress_dir_to_zip(source: &Path, dest_zip: &Path) -> anyhow::Result<u64> {
-    let file = fs::File::create(dest_zip)?;
-    let mut zip_writer = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    // Symlink entries are stored verbatim; reuse the default options (the zip
-    // crate forces `Stored` + the S_IFLNK mode bit inside `add_symlink`).
-    let symlink_options = zip::write::SimpleFileOptions::default();
-
-    // Do NOT follow symlinks (avoids loops and double-archiving the target).
-    for entry in walkdir::WalkDir::new(source).min_depth(1) {
-        let entry = entry?;
-        let path = entry.path();
-        let relative = path.strip_prefix(source)?;
-        let name = relative.to_string_lossy();
-
-        // Check symlink first: `file_type().is_file()/is_dir()` on a walkdir
-        // entry already reflects the link itself (no follow), but be explicit.
-        if entry.path_is_symlink() {
-            // Store the link target as a real symlink entry. `read_link`
-            // returns the target path without following it.
-            let target = fs::read_link(path)?;
-            zip_writer.add_symlink(
-                name.to_string(),
-                target.to_string_lossy().to_string(),
-                symlink_options,
-            )?;
-        } else if entry.file_type().is_dir() {
-            zip_writer.add_directory(format!("{}/", name), options)?;
-        } else if entry.file_type().is_file() {
-            zip_writer.start_file(name.to_string(), options)?;
-            let mut f = fs::File::open(path)?;
-            let mut buffer = Vec::new();
-            f.read_to_end(&mut buffer)?;
-            zip_writer.write_all(&buffer)?;
-        }
-    }
-
-    zip_writer.finish()?;
-
-    // Integrity check: a successful `finish()` does NOT prove a complete,
-    // readable archive (e.g. a disk-full mid-write can still return Ok). The
-    // source must never be deleted unless this passes.
-    verify_zip(dest_zip)?;
-
-    // Return the size of the zip file itself
-    let zip_size = fs::metadata(dest_zip)?.len();
-    Ok(zip_size)
-}
-
-/// Validate that `path` is a complete, readable zip archive.
-///
-/// Re-opens the file, requires at least one entry, and iterates every entry
-/// (decompressing a small prefix of each) to surface truncation or corruption
-/// that `ZipWriter::finish()` cannot detect. Returns Err if anything fails.
-pub fn verify_zip(path: &Path) -> anyhow::Result<()> {
-    let file = fs::File::open(path)?;
-    let mut archive = zip::ZipArchive::new(file)?;
-
-    if archive.is_empty() {
-        anyhow::bail!("archive verification failed: zip contains no entries");
-    }
-
-    let mut scratch = [0u8; 4096];
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| anyhow::anyhow!("archive verification failed at entry {}: {}", i, e))?;
-        // Directories have no readable body; symlink/file bodies must decode
-        // without error. Read in chunks to catch truncated/corrupt streams
-        // without buffering huge files entirely.
-        if !entry.is_dir() {
-            loop {
-                let n = entry.read(&mut scratch).map_err(|e| {
-                    anyhow::anyhow!(
-                        "archive verification failed reading entry {}: {}",
-                        i,
-                        e
-                    )
-                })?;
-                if n == 0 {
-                    break;
-                }
-            }
-        }
-    }
-
-    Ok(())
-}
-
-/// Extract a .zip file to a directory, returns total bytes extracted
-pub fn extract_zip_to_dir(zip_path: &Path, dest: &Path) -> anyhow::Result<u64> {
-    let file = fs::File::open(zip_path)?;
-    let mut archive = zip::ZipArchive::new(file)?;
-    let mut total_bytes: u64 = 0;
-
-    fs::create_dir_all(dest)?;
-
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-
-        // Guard against zip-slip path traversal: `enclosed_name()` returns `None`
-        // for entries that are absolute or escape the archive root via `..`.
-        // Skip any such malicious/corrupt entry instead of writing it.
-        let safe_name = match entry.enclosed_name() {
-            Some(name) => name,
-            None => {
-                eprintln!(
-                    "Warning: skipping unsafe zip entry '{}' (path traversal)",
-                    entry.name()
-                );
-                continue;
-            }
-        };
-        let outpath = dest.join(&safe_name);
-
-        // Belt-and-suspenders: ensure the joined path stays within `dest`.
-        // The target may not exist yet, so this is a lexical check.
-        if !outpath.starts_with(dest) {
-            eprintln!(
-                "Warning: skipping unsafe zip entry '{}' (escapes destination)",
-                entry.name()
-            );
-            continue;
-        }
-
-        // Read the unix mode before consuming the entry as a reader so we can
-        // detect symlink entries (mode & S_IFMT == S_IFLNK).
-        let unix_mode = entry.unix_mode();
-
-        if entry.is_dir() {
-            fs::create_dir_all(&outpath)?;
-        } else if is_symlink_mode(unix_mode) {
-            // Symlink entry: the body is the link target, recreate the symlink
-            // instead of writing a regular file. Still bound by the zip-slip
-            // containment guard above (the LINK location stays within `dest`;
-            // the target itself is not resolved here).
-            let mut target_bytes = Vec::new();
-            entry.read_to_end(&mut target_bytes)?;
-            let target = String::from_utf8_lossy(&target_bytes).to_string();
-
-            if let Some(parent) = outpath.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            // Remove any pre-existing entry so symlink creation does not fail.
-            let _ = fs::remove_file(&outpath);
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&target, &outpath)?;
-        } else {
-            if let Some(parent) = outpath.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let mut outfile = fs::File::create(&outpath)?;
-            let bytes = std::io::copy(&mut entry, &mut outfile)?;
-            total_bytes += bytes;
-
-            // Restore permissions on Unix
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Some(mode) = unix_mode {
-                    fs::set_permissions(&outpath, fs::Permissions::from_mode(mode))?;
-                }
-            }
-        }
-    }
-
-    Ok(total_bytes)
-}
-
-/// Remove known dev artifact directories from a project.
-/// Returns total bytes removed.
-pub fn clean_artifacts_from_project(project_path: &Path) -> u64 {
-    let project_type = ProjectType::detect(project_path);
-    let mut bytes_removed: u64 = 0;
-
-    for artifact_dir in project_type.artifact_dirs() {
-        let artifact_path = project_path.join(artifact_dir);
-        if artifact_path.exists() && artifact_path.is_dir() {
-            let (size, _) = calculate_dir_size(&artifact_path);
-            if fs::remove_dir_all(&artifact_path).is_ok() {
-                bytes_removed += size;
-            }
-        }
-    }
-
-    bytes_removed
-}
-
-/// Generate a unique .zip destination path by appending _2, _3, etc. if needed
-pub fn unique_zip_dest_path(archive_dir: &Path, name: &str) -> PathBuf {
-    let mut dest = archive_dir.join(format!("{}.zip", name));
-    if !dest.exists() {
-        return dest;
-    }
-
-    let mut counter = 2u32;
-    loop {
-        dest = archive_dir.join(format!("{}_{}.zip", name, counter));
-        if !dest.exists() {
-            return dest;
-        }
-        counter += 1;
-    }
+/// Total size of the project's artifact folders.
+pub fn artifact_size(project: &Path) -> u64 {
+    let children = fs::read_dir(project).into_iter().flatten().flatten();
+    children
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .chain([project.join("vendor/bundle")])
+        .filter(|p| FileType::detect_artifact(p).is_some())
+        .map(|p| calculate_dir_size(&p).0)
+        .sum()
 }
 
 #[cfg(test)]
@@ -991,23 +671,6 @@ mod tests {
     fn test_detect_unknown_project() {
         let dir = tempdir().unwrap();
         assert_eq!(ProjectType::detect(dir.path()), ProjectType::Unknown);
-    }
-
-    #[test]
-    fn test_unique_dest_path() {
-        let dir = tempdir().unwrap();
-        let name = "myproject";
-
-        // First call: no conflict
-        let dest = unique_dest_path(dir.path(), name);
-        assert_eq!(dest, dir.path().join("myproject"));
-
-        // Create the directory
-        fs::create_dir(&dest).unwrap();
-
-        // Second call: should get _2
-        let dest2 = unique_dest_path(dir.path(), name);
-        assert_eq!(dest2, dir.path().join("myproject_2"));
     }
 
     #[test]
@@ -1046,189 +709,5 @@ mod tests {
             ProjectScanner::scan_projects(&[dir.path().to_path_buf()], &[skipped.clone()]);
         assert_eq!(projects.len(), 1, "excluded project must not be listed");
         assert_eq!(projects[0].name, "kept");
-    }
-
-    /// Minimal CRC-32 (IEEE) for hand-crafting a valid zip in tests, since the
-    /// high-level `ZipWriter` normalizes "../" out of entry names and would
-    /// therefore not exercise the traversal guard.
-    fn crc32(data: &[u8]) -> u32 {
-        let mut crc: u32 = 0xFFFF_FFFF;
-        for &byte in data {
-            crc ^= byte as u32;
-            for _ in 0..8 {
-                let mask = (crc & 1).wrapping_neg();
-                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-            }
-        }
-        !crc
-    }
-
-    /// Build a valid stored (uncompressed) zip containing a single entry with
-    /// the given (verbatim, possibly malicious) name and contents.
-    fn build_stored_zip(entry_name: &str, contents: &[u8]) -> Vec<u8> {
-        let name = entry_name.as_bytes();
-        let crc = crc32(contents);
-        let size = contents.len() as u32;
-
-        let mut buf = Vec::new();
-
-        // ---- Local file header ----
-        let local_header_offset = buf.len() as u32;
-        buf.extend_from_slice(&0x0403_4b50u32.to_le_bytes()); // signature
-        buf.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        buf.extend_from_slice(&0u16.to_le_bytes()); // flags
-        buf.extend_from_slice(&0u16.to_le_bytes()); // method: stored
-        buf.extend_from_slice(&0u16.to_le_bytes()); // mod time
-        buf.extend_from_slice(&0u16.to_le_bytes()); // mod date
-        buf.extend_from_slice(&crc.to_le_bytes());
-        buf.extend_from_slice(&size.to_le_bytes()); // compressed size
-        buf.extend_from_slice(&size.to_le_bytes()); // uncompressed size
-        buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        buf.extend_from_slice(&0u16.to_le_bytes()); // extra len
-        buf.extend_from_slice(name);
-        buf.extend_from_slice(contents);
-
-        // ---- Central directory header ----
-        let central_dir_offset = buf.len() as u32;
-        buf.extend_from_slice(&0x0201_4b50u32.to_le_bytes()); // signature
-        buf.extend_from_slice(&20u16.to_le_bytes()); // version made by
-        buf.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        buf.extend_from_slice(&0u16.to_le_bytes()); // flags
-        buf.extend_from_slice(&0u16.to_le_bytes()); // method: stored
-        buf.extend_from_slice(&0u16.to_le_bytes()); // mod time
-        buf.extend_from_slice(&0u16.to_le_bytes()); // mod date
-        buf.extend_from_slice(&crc.to_le_bytes());
-        buf.extend_from_slice(&size.to_le_bytes());
-        buf.extend_from_slice(&size.to_le_bytes());
-        buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        buf.extend_from_slice(&0u16.to_le_bytes()); // extra len
-        buf.extend_from_slice(&0u16.to_le_bytes()); // comment len
-        buf.extend_from_slice(&0u16.to_le_bytes()); // disk number start
-        buf.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
-        buf.extend_from_slice(&0u32.to_le_bytes()); // external attrs
-        buf.extend_from_slice(&local_header_offset.to_le_bytes());
-        buf.extend_from_slice(name);
-
-        let central_dir_size = buf.len() as u32 - central_dir_offset;
-
-        // ---- End of central directory record ----
-        buf.extend_from_slice(&0x0605_4b50u32.to_le_bytes()); // signature
-        buf.extend_from_slice(&0u16.to_le_bytes()); // disk number
-        buf.extend_from_slice(&0u16.to_le_bytes()); // disk with cd
-        buf.extend_from_slice(&1u16.to_le_bytes()); // entries on disk
-        buf.extend_from_slice(&1u16.to_le_bytes()); // total entries
-        buf.extend_from_slice(&central_dir_size.to_le_bytes());
-        buf.extend_from_slice(&central_dir_offset.to_le_bytes());
-        buf.extend_from_slice(&0u16.to_le_bytes()); // comment len
-
-        buf
-    }
-
-    #[test]
-    fn test_extract_zip_extracts_legitimate_entry() {
-        let zip_dir = tempdir().unwrap();
-        let zip_path = zip_dir.path().join("good.zip");
-        fs::write(&zip_path, build_stored_zip("good.txt", b"safe content")).unwrap();
-
-        let extract_root = tempdir().unwrap();
-        let dest = extract_root.path().join("dest");
-        extract_zip_to_dir(&zip_path, &dest).unwrap();
-
-        let good = dest.join("good.txt");
-        assert!(good.exists(), "legitimate entry should be extracted");
-        assert_eq!(fs::read(&good).unwrap(), b"safe content");
-    }
-
-    #[test]
-    fn test_extract_zip_rejects_path_traversal() {
-        // Craft a zip whose single entry escapes the destination via "..".
-        let zip_dir = tempdir().unwrap();
-        let zip_path = zip_dir.path().join("malicious.zip");
-        fs::write(
-            &zip_path,
-            build_stored_zip("../escape.txt", b"malicious content"),
-        )
-        .unwrap();
-
-        // Extract into a nested destination so "../escape.txt" would land in
-        // the parent (still inside our temp root) if traversal were allowed.
-        let extract_root = tempdir().unwrap();
-        let dest = extract_root.path().join("dest");
-
-        // Extraction itself must succeed (the bad entry is skipped, not fatal).
-        extract_zip_to_dir(&zip_path, &dest).unwrap();
-
-        // The malicious entry must NOT escape the destination directory...
-        assert!(
-            !extract_root.path().join("escape.txt").exists(),
-            "malicious entry must not escape the destination directory"
-        );
-        // ...and must not be silently written inside dest under a stripped name.
-        assert!(
-            !dest.join("escape.txt").exists(),
-            "malicious traversal entry should be skipped entirely"
-        );
-    }
-
-    #[test]
-    fn test_archive_preserves_symlinks() {
-        use std::os::unix::fs::symlink;
-
-        // Build a source dir with a regular file plus a symlink pointing at it.
-        let src = tempdir().unwrap();
-        fs::write(src.path().join("real.txt"), b"hello world").unwrap();
-        symlink("real.txt", src.path().join("link.txt")).unwrap();
-
-        // Archive then extract.
-        let zip_dir = tempdir().unwrap();
-        let zip_path = zip_dir.path().join("project.zip");
-        compress_dir_to_zip(src.path(), &zip_path).unwrap();
-
-        let out_root = tempdir().unwrap();
-        let dest = out_root.path().join("restored");
-        extract_zip_to_dir(&zip_path, &dest).unwrap();
-
-        // The regular file survives with its contents.
-        assert_eq!(fs::read(dest.join("real.txt")).unwrap(), b"hello world");
-
-        // The symlink is preserved as a symlink pointing at the same target,
-        // NOT materialized as a regular file or silently dropped.
-        let link = dest.join("link.txt");
-        let meta = fs::symlink_metadata(&link).unwrap();
-        assert!(
-            meta.file_type().is_symlink(),
-            "restored entry should be a symlink, not a regular file"
-        );
-        assert_eq!(
-            fs::read_link(&link).unwrap(),
-            PathBuf::from("real.txt"),
-            "symlink should point at the same target it had in the source"
-        );
-    }
-
-    #[test]
-    fn test_verify_zip_accepts_good_and_rejects_bad() {
-        // A real archive produced by our own writer must verify Ok.
-        let src = tempdir().unwrap();
-        fs::write(src.path().join("a.txt"), b"content").unwrap();
-        let zip_dir = tempdir().unwrap();
-        let good = zip_dir.path().join("good.zip");
-        compress_dir_to_zip(src.path(), &good).unwrap();
-        assert!(verify_zip(&good).is_ok(), "valid zip should verify");
-
-        // Garbage bytes are not a zip at all.
-        let garbage = zip_dir.path().join("garbage.zip");
-        fs::write(&garbage, b"this is not a zip file at all").unwrap();
-        assert!(verify_zip(&garbage).is_err(), "garbage must fail verification");
-
-        // A truncated archive (header present, body/central-dir cut off) must
-        // also fail rather than be accepted as complete.
-        let full = fs::read(&good).unwrap();
-        let truncated = zip_dir.path().join("truncated.zip");
-        fs::write(&truncated, &full[..full.len() / 2]).unwrap();
-        assert!(
-            verify_zip(&truncated).is_err(),
-            "truncated zip must fail verification"
-        );
     }
 }

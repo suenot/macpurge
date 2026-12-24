@@ -246,7 +246,7 @@ export default function AppsPage() {
           onClick={() => setConfirmApp(null)}
         >
           <div
-            className="glass-card w-full max-w-md mx-4 rounded-2xl border border-white/10 p-6"
+            className="dialog-card w-full max-w-md mx-4 rounded-2xl p-6"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-3 mb-4">

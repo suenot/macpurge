@@ -134,13 +134,9 @@ pub struct ArchiveConfig {
     #[serde(default = "default_scan_batch_size")]
     pub scan_batch_size: usize,
 
-    /// Remove dev artifacts (node_modules, target, venv, etc.) before archiving
+    /// Leave dev artifacts (node_modules, target, venv, etc.) out of the archive
     #[serde(default = "default_true")]
     pub clean_artifacts_before_archive: bool,
-
-    /// Compress archived projects to .zip
-    #[serde(default = "default_true")]
-    pub compress_to_zip: bool,
 }
 
 impl Default for ArchiveConfig {
@@ -148,7 +144,6 @@ impl Default for ArchiveConfig {
         Self {
             scan_batch_size: default_scan_batch_size(),
             clean_artifacts_before_archive: true,
-            compress_to_zip: true,
         }
     }
 }

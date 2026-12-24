@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::process::Command;
 
 /// Types of files/directories that can be cleaned
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -19,6 +20,9 @@ pub enum FileType {
     ElixirBuild,
     ElixirDeps,
     HaskellStackWork,
+    WebBuild,
+    SwiftBuild,
+    DartBuild,
 
     // Package manager caches
     NpmCache,
@@ -65,6 +69,9 @@ impl FileType {
             FileType::ElixirBuild => "Elixir build",
             FileType::ElixirDeps => "Elixir dependencies",
             FileType::HaskellStackWork => "Haskell Stack work",
+            FileType::WebBuild => "Next.js / Nuxt build",
+            FileType::SwiftBuild => "Swift build",
+            FileType::DartBuild => "Dart build",
             FileType::NpmCache => "npm cache",
             FileType::CargoCache => "Cargo cache",
             FileType::HomebrewCache => "Homebrew cache",
@@ -86,8 +93,8 @@ impl FileType {
         }
     }
 
-    /// Check if this type is safe to delete without user confirmation
-    pub fn is_safe_to_delete(&self) -> bool {
+    /// Whether a build tool or a package manager can recreate this folder.
+    fn is_dev_artifact(&self) -> bool {
         matches!(
             self,
             FileType::NodeModules
@@ -97,11 +104,16 @@ impl FileType {
                 | FileType::GoVendor
                 | FileType::GradleBuild
                 | FileType::MavenTarget
+                | FileType::RubyVendor
+                | FileType::PhpVendor
+                | FileType::DotNetBin
+                | FileType::DotNetObj
                 | FileType::ElixirBuild
                 | FileType::ElixirDeps
                 | FileType::HaskellStackWork
-                | FileType::DsStore
-                | FileType::TempFile
+                | FileType::WebBuild
+                | FileType::SwiftBuild
+                | FileType::DartBuild
         )
     }
 
@@ -113,89 +125,116 @@ impl FileType {
 
         match name {
             "node_modules" => FileType::NodeModules,
-            ".venv" | "venv" | ".virtualenv" | "virtualenv" => FileType::PythonVenv,
-            "__pycache__" | ".pytest_cache" | ".mypy_cache" => FileType::PythonCache,
-            "target" if has_cargo_toml(path) => FileType::RustTarget,
-            "target" if has_pom_xml(path) => FileType::MavenTarget,
-            "vendor" if has_go_mod(path) => FileType::GoVendor,
-            "vendor" if has_gemfile(path) => FileType::RubyVendor,
-            "vendor" if has_composer(path) => FileType::PhpVendor,
+            ".venv" => FileType::PythonVenv,
+            "venv" | ".virtualenv" | "virtualenv" if is_virtualenv(path) => FileType::PythonVenv,
+            "__pycache__" | ".pytest_cache" | ".mypy_cache" | ".tox" => FileType::PythonCache,
+            "target" if beside(path, "Cargo.toml") => FileType::RustTarget,
+            "target" if beside(path, "pom.xml") => FileType::MavenTarget,
+            "vendor" if beside(path, "go.mod") => FileType::GoVendor,
+            "vendor" if beside(path, "composer.json") => FileType::PhpVendor,
+            // Only what Bundler installs. The rest of `vendor` is the project's own.
+            "bundle" if path.parent().is_some_and(|v| v.ends_with("vendor") && beside(v, "Gemfile")) => {
+                FileType::RubyVendor
+            }
             ".gradle" => FileType::GradleBuild,
-            "build" if has_build_gradle(path) => FileType::GradleBuild,
-            "bin" if has_csproj(path) => FileType::DotNetBin,
-            "obj" if has_csproj(path) => FileType::DotNetObj,
-            "_build" if has_mix_exs(path) => FileType::ElixirBuild,
-            "deps" if has_mix_exs(path) => FileType::ElixirDeps,
+            "build" if beside(path, "build.gradle") || beside(path, "build.gradle.kts") => FileType::GradleBuild,
+            "build" if beside(path, "pubspec.yaml") => FileType::DartBuild,
+            ".dart_tool" => FileType::DartBuild,
+            "bin" if has_dotnet_project(path) => FileType::DotNetBin,
+            "obj" if has_dotnet_project(path) => FileType::DotNetObj,
+            "_build" if beside(path, "mix.exs") => FileType::ElixirBuild,
+            "deps" if beside(path, "mix.exs") => FileType::ElixirDeps,
             ".stack-work" => FileType::HaskellStackWork,
+            ".next" | ".nuxt" => FileType::WebBuild,
+            ".build" if beside(path, "Package.swift") => FileType::SwiftBuild,
             ".DS_Store" => FileType::DsStore,
-            _ => {
-                if name.ends_with(".log") {
-                    FileType::LogFile
-                } else if name.ends_with(".tmp") || name.ends_with(".temp") {
-                    FileType::TempFile
-                } else {
-                    FileType::Unknown
-                }
-            }
+            _ if name.ends_with(".log") => FileType::LogFile,
+            _ if name.ends_with(".tmp") || name.ends_with(".temp") => FileType::TempFile,
+            _ => FileType::Unknown,
         }
+    }
+
+    /// The artifact type of a folder that a tool can recreate, or `None`.
+    ///
+    /// Names such as `vendor` or `build` also hold hand-written and committed
+    /// code, so a folder with files tracked by git is never an artifact.
+    pub fn detect_artifact(dir: &Path) -> Option<FileType> {
+        let kind = FileType::detect(dir);
+        if !kind.is_dev_artifact() || (!is_reserved_name(dir) && has_tracked_files(dir)) {
+            return None;
+        }
+        Some(kind)
     }
 }
 
-fn has_cargo_toml(path: &Path) -> bool {
-    path.parent()
-        .map(|p| p.join("Cargo.toml").exists())
-        .unwrap_or(false)
+/// Whether an archive can leave this folder out.
+///
+/// Stricter than [`FileType::detect_artifact`]: nothing tracked by git may be
+/// lost, and a name that is also used for hand-written code (`vendor`, `build`,
+/// `bin`...) counts only when git ignores the folder.
+pub fn is_skippable_artifact(dir: &Path) -> bool {
+    FileType::detect_artifact(dir).is_some()
+        && !has_tracked_files(dir)
+        && (!may_hold_source(dir) || is_git_ignored(dir))
 }
 
-fn has_pom_xml(path: &Path) -> bool {
-    path.parent()
-        .map(|p| p.join("pom.xml").exists())
-        .unwrap_or(false)
+fn file_name(path: &Path) -> &str {
+    path.file_name().and_then(|n| n.to_str()).unwrap_or("")
 }
 
-fn has_go_mod(path: &Path) -> bool {
-    path.parent()
-        .map(|p| p.join("go.mod").exists())
-        .unwrap_or(false)
+/// Names that only tools use. They need no git check while scanning.
+fn is_reserved_name(dir: &Path) -> bool {
+    let name = file_name(dir);
+    name.starts_with('.') || matches!(name, "node_modules" | "__pycache__")
 }
 
-fn has_gemfile(path: &Path) -> bool {
-    path.parent()
-        .map(|p| p.join("Gemfile").exists())
-        .unwrap_or(false)
+fn may_hold_source(dir: &Path) -> bool {
+    matches!(file_name(dir), "vendor" | "bundle" | "build" | "bin" | "obj" | "deps")
 }
 
-fn has_composer(path: &Path) -> bool {
-    path.parent()
-        .map(|p| p.join("composer.json").exists())
-        .unwrap_or(false)
+fn git_at_parent(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir.parent()?)
+        .args(args)
+        .arg("--")
+        .arg(Path::new(".").join(dir.file_name()?))
+        .env("LC_ALL", "C")
+        .output()
+        .ok()
 }
 
-fn has_build_gradle(path: &Path) -> bool {
-    path.parent()
-        .map(|p| p.join("build.gradle").exists() || p.join("build.gradle.kts").exists())
-        .unwrap_or(false)
-}
-
-fn has_csproj(path: &Path) -> bool {
-    if let Some(parent) = path.parent() {
-        if let Ok(entries) = std::fs::read_dir(parent) {
-            for entry in entries.flatten() {
-                if let Some(name) = entry.path().extension() {
-                    if name == "csproj" || name == "fsproj" {
-                        return true;
-                    }
-                }
-            }
-        }
+/// Whether git tracks anything in `dir`. If git cannot tell, the answer is yes:
+/// the folder is then left alone.
+fn has_tracked_files(dir: &Path) -> bool {
+    match git_at_parent(dir, &["ls-files"]) {
+        Some(out) if out.status.success() => !out.stdout.is_empty(),
+        Some(out) => !String::from_utf8_lossy(&out.stderr).contains("not a git repository"),
+        None => true,
     }
-    false
 }
 
-fn has_mix_exs(path: &Path) -> bool {
+fn is_git_ignored(dir: &Path) -> bool {
+    git_at_parent(dir, &["check-ignore", "-q"]).is_some_and(|out| out.status.success())
+}
+
+/// Whether `marker` exists in the same folder as `path`.
+fn beside(path: &Path, marker: &str) -> bool {
+    path.parent().is_some_and(|p| p.join(marker).exists())
+}
+
+fn is_virtualenv(path: &Path) -> bool {
+    path.join("pyvenv.cfg").exists() || path.join("bin/activate").exists()
+}
+
+fn has_dotnet_project(path: &Path) -> bool {
     path.parent()
-        .map(|p| p.join("mix.exs").exists())
-        .unwrap_or(false)
+        .and_then(|p| std::fs::read_dir(p).ok())
+        .is_some_and(|entries| {
+            entries.flatten().any(|e| {
+                e.path().extension().is_some_and(|x| x == "csproj" || x == "fsproj" || x == "vbproj")
+            })
+        })
 }
 
 /// Patterns for dev artifacts to scan
@@ -214,3 +253,65 @@ pub const DEV_ARTIFACT_PATTERNS: &[(&str, FileType)] = &[
     ("bin", FileType::DotNetBin),
     ("obj", FileType::DotNetObj),
 ];
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn folder(root: &Path, rel: &str) -> std::path::PathBuf {
+        let path = root.join(rel);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("file"), "x").unwrap();
+        path
+    }
+
+    #[test]
+    fn ordinary_folders_with_artifact_names_are_not_artifacts() {
+        let tmp = tempdir().unwrap();
+        for name in ["target", "build", "bin", "obj", "vendor", "deps", "_build", "venv", "dist", ".build"] {
+            assert_eq!(FileType::detect_artifact(&folder(tmp.path(), name)), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn build_folders_are_found_by_their_marker() {
+        let tmp = tempdir().unwrap();
+        let cases = [
+            ("a/Cargo.toml", "a/target", FileType::RustTarget),
+            ("b/pom.xml", "b/target", FileType::MavenTarget),
+            ("c/go.mod", "c/vendor", FileType::GoVendor),
+            ("d/App.csproj", "d/obj", FileType::DotNetObj),
+            ("e/build.gradle.kts", "e/build", FileType::GradleBuild),
+            ("f/mix.exs", "f/deps", FileType::ElixirDeps),
+            ("g/Package.swift", "g/.build", FileType::SwiftBuild),
+            ("h/venv/pyvenv.cfg", "h/venv", FileType::PythonVenv),
+            ("i/Gemfile", "i/vendor/bundle", FileType::RubyVendor),
+            ("j/package.json", "j/.next", FileType::WebBuild),
+        ];
+        for (marker, dir, kind) in cases {
+            let dir = folder(tmp.path(), dir);
+            fs::write(tmp.path().join(marker), "").unwrap();
+            assert_eq!(FileType::detect_artifact(&dir), Some(kind), "{marker}");
+        }
+        assert_eq!(FileType::detect_artifact(&tmp.path().join("i/vendor")), None);
+    }
+
+    #[test]
+    fn folder_tracked_by_git_is_not_an_artifact() {
+        let tmp = tempdir().unwrap();
+        fs::write(tmp.path().join("go.mod"), "").unwrap();
+        let vendor = folder(tmp.path(), "vendor");
+        let git = |args: &[&str]| {
+            assert!(Command::new("git").arg("-C").arg(tmp.path()).args(args).output().unwrap().status.success());
+        };
+        git(&["init", "-q"]);
+        assert_eq!(FileType::detect_artifact(&vendor), Some(FileType::GoVendor));
+        assert!(!is_skippable_artifact(&vendor), "not ignored by git, may be new work");
+        fs::write(tmp.path().join(".gitignore"), "vendor\n").unwrap();
+        assert!(is_skippable_artifact(&vendor));
+        git(&["add", "-f", "vendor"]);
+        assert_eq!(FileType::detect_artifact(&vendor), None);
+        assert!(!is_skippable_artifact(&vendor));
+    }
+}

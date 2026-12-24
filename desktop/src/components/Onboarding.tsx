@@ -122,7 +122,7 @@ export default function Onboarding() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 16, scale: 0.98 }}
             transition={{ type: 'spring', stiffness: 260, damping: 26 }}
-            className="glass-card w-full max-w-lg rounded-2xl border border-white/10 p-8 max-h-[90vh] overflow-y-auto custom-scrollbar"
+            className="dialog-card w-full max-w-lg rounded-2xl p-8 max-h-[90vh] overflow-y-auto custom-scrollbar"
           >
             {/* Header */}
             <div className="flex items-center gap-3 mb-2">

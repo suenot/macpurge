@@ -655,10 +655,10 @@ export default function SettingsPage() {
           <div className="flex items-center justify-between pt-4 border-t border-white/5">
             <div>
               <p className="font-medium text-slate-200">
-                Clean Artifacts Before Archive
+                Skip Build Artifacts
               </p>
               <p className="text-xs text-slate-500">
-                Remove node_modules, target, venv, etc. before archiving
+                Leave node_modules, target, venv and similar folders out of archives
               </p>
             </div>
             <button
@@ -671,28 +671,6 @@ export default function SettingsPage() {
               )}
             >
               {archiveConfig?.clean_artifacts_before_archive ? 'Enabled' : 'Disabled'}
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between pt-4 border-t border-white/5">
-            <div>
-              <p className="font-medium text-slate-200">
-                Compress to ZIP
-              </p>
-              <p className="text-xs text-slate-500">
-                Archive projects as .zip files instead of copying directories
-              </p>
-            </div>
-            <button
-              onClick={() => handleToggleArchiveSetting('compress_to_zip')}
-              className={clsx(
-                'px-3 py-1 rounded-full text-xs font-semibold border cursor-pointer transition-all',
-                archiveConfig?.compress_to_zip
-                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20'
-                  : 'bg-slate-500/10 text-slate-400 border-slate-500/20 hover:bg-slate-500/20'
-              )}
-            >
-              {archiveConfig?.compress_to_zip ? 'Enabled' : 'Disabled'}
             </button>
           </div>
         </div>
