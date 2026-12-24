@@ -2,7 +2,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 const GB = 1024 ** 3;
-const MB = 1024 ** 2;
 const HOME = '/Users/dev';
 const NOW = Math.floor(Date.now() / 1000);
 const DAY = 86400;
@@ -122,25 +121,18 @@ let archived: any[] = [];
 /** Archived demo projects by original path, so a restore can bring them back. */
 const archivedSources = new Map<string, any>();
 
-const recipes = [
-  { id: 'dev-weekly', name: 'Weekly dev cleanup', description: 'Build artifacts older than 30 days, package caches and the Trash.', category: 'Developer', estimated_savings: '30-60 GB', steps: [{ action: {}, description: 'Remove stale node_modules and target folders' }, { action: {}, description: 'Clear npm, cargo and pip caches' }, { action: {}, description: 'Empty the Trash' }] },
-  { id: 'xcode-deep', name: 'Xcode deep clean', description: 'DerivedData, old simulators and archives.', category: 'Xcode', estimated_savings: '40-90 GB', steps: [{ action: {}, description: 'Delete DerivedData' }, { action: {}, description: 'Remove unavailable simulators' }, { action: {}, description: 'Clear old archives' }] },
-  { id: 'docker-prune', name: 'Docker prune', description: 'Dangling images, stopped containers and build cache.', category: 'Docker', estimated_savings: '10-30 GB', steps: [{ action: {}, description: 'Prune images' }, { action: {}, description: 'Prune build cache' }] },
-  { id: 'ai-models', name: 'Unused AI models', description: 'Local models you have not touched in 60 days.', category: 'AI', estimated_savings: '20-80 GB', steps: [{ action: {}, description: 'List models by last use' }, { action: {}, description: 'Remove stale models' }] },
-];
-
 let schedule = {
   enabled: false, cron: '0 3 * * 0', plist_path: `${HOME}/Library/LaunchAgents/com.macpurge.schedule.plist`, plist_exists: false, is_loaded: false,
   tasks: { clean_dev: true, clean_packages: true, clean_docker: false, clean_system: true, clean_browsers: true, empty_trash: true },
-  last_run: null as string | null, next_run: null as string | null,
+  last_run: null as string | null,
 };
 
 let config: any = {
   config_path: `${HOME}/.config/macpurge/config.toml`,
   project_dirs: [{ path: '~/projects', expanded: `${HOME}/projects`, exists: true }],
   excluded_dirs: [{ path: '~/Library/Mobile Documents', expanded: `${HOME}/Library/Mobile Documents`, exists: true }],
-  scan: { max_depth: 5, include_hidden: false, artifact_types: [] },
-  cleanup: { confirm_before_delete: true, use_trash: true, log_deletions: true, older_than_days: null },
+  scan: { max_depth: 5, include_hidden: false },
+  cleanup: { confirm_before_delete: true, use_trash: true, older_than_days: null },
   schedule_enabled: false, archive_dir: '~/Archive', onboarding_completed: true,
 };
 
@@ -190,7 +182,6 @@ const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x));
 
 // ---------- helpers ----------
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
-const human = (b: number) => (b >= GB ? (b / GB).toFixed(2) + ' GB' : (b / MB).toFixed(1) + ' MB');
 const cleanRes = (paths: string[], bytes: number) => ({ items_removed: paths.length, bytes_freed: bytes, errors: [] as string[], removed_paths: paths });
 
 function removeFromAll(path: string): number {
@@ -219,18 +210,14 @@ export async function mockInvoke<T>(cmd: string, a: Record<string, any>): Promis
 
 async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
   switch (cmd) {
-    case 'get_disk_info': case 'get_user_disks': return [disk()];
-    case 'get_free_space': return disk();
-    case 'get_free_space_human': { const d = disk(); return { available_bytes: d.available_bytes, total_bytes: d.total_bytes, available_gb: d.available_bytes / GB, total_gb: d.total_bytes / GB, available_human: human(d.available_bytes), usage_percent: d.usage_percent, is_low: false }; }
+    case 'get_user_disks': return [disk()];
 
-    case 'scan_dev': case 'scan_path': {
+    case 'scan_dev': {
       await wait(900);
       const by: Record<string, Entry[]> = {};
       devEntries.forEach((e) => (by[e.file_type] ??= []).push(e));
-      return a && cmd === 'scan_dev' ? [{ root_path: `${HOME}/projects`, entries: [...devEntries], total_size: sum(devEntries.map((e) => e.size_bytes)), total_files: sum(devEntries.map((e) => e.file_count)), scan_duration_ms: 842, by_type: by }] : { root_path: a.path, entries: [], total_size: 0, total_files: 0, scan_duration_ms: 1, by_type: {} };
+      return [{ root_path: `${HOME}/projects`, entries: [...devEntries], total_size: sum(devEntries.map((e) => e.size_bytes)), total_files: sum(devEntries.map((e) => e.file_count)), scan_duration_ms: 842, by_type: by }];
     }
-    case 'get_dev_artifact_types': return ['node_modules', 'target', '.next', 'venv', 'Pods', 'Library'].map((id) => ({ id, name: id, description: '', icon: '' }));
-    case 'estimate_cleanup': { const set = new Set<string>(a.paths); const es = devEntries.filter((e) => set.has(e.path)); const tot = sum(es.map((e) => e.size_bytes)); return { total_bytes: tot, total_human: human(tot), item_count: es.length, by_type: [] }; }
     case 'clean_artifacts': {
       const paths: string[] = a.paths;
       emit('clean-started', { total_items: paths.length, paths });
@@ -238,19 +225,18 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
       for (const p of paths) {
         emit('clean-progress', { current_index: i, total_items: paths.length, current_path: p, status: 'deleting', bytes_freed: 0, error: null });
         await wait(450);
-        const b = a.dryRun ? (devEntries.find((e) => e.path === p)?.size_bytes ?? 0) : removeFromAll(p);
-        freed += b; if (!a.dryRun) freedTotal += b;
+        const b = removeFromAll(p);
+        freed += b; freedTotal += b;
         emit('clean-progress', { current_index: i, total_items: paths.length, current_path: p, status: 'deleted', bytes_freed: b, error: null });
         i++;
       }
       emit('clean-completed', { items_removed: paths.length, bytes_freed: freed, errors: [], cancelled: false }, 100);
       return cleanRes(paths, freed);
     }
-    case 'clean_path': { const b = a.dryRun ? 0 : removeFromAll(a.path); freedTotal += b; return cleanRes([a.path], b); }
-    case 'cancel_cleanup': case 'is_cleanup_cancelled': case 'cancel_usage_scan': return false;
+    case 'clean_path': { const b = removeFromAll(a.path); freedTotal += b; return b; }
+    case 'cancel_cleanup': case 'cancel_usage_scan': return false;
 
     case 'get_config': return clone(config);
-    case 'save_config': return null;
     case 'add_project_dir': case 'remove_project_dir': case 'add_excluded_dir': case 'remove_excluded_dir': case 'set_archive_dir': case 'clear_archive_dir': return clone(config);
     case 'set_onboarding_completed': return null;
     case 'check_full_disk_access': return true;
@@ -258,23 +244,14 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
     case 'request_standard_folders': return [];
 
     case 'list_apps': return clone(apps);
-    case 'find_app_files': { const ap = apps.find((x) => x.name === a.appName); return { app_name: a.appName, files: [{ path: ap?.path, size: ap?.size_bytes, size_human: human(ap?.size_bytes ?? 0), exists: true, is_dir: true }], total_size: ap?.total_size_bytes ?? 0, total_size_human: human(ap?.total_size_bytes ?? 0) }; }
-    case 'find_remnants': return [
-      { app_name: 'Sketch', path: `${HOME}/Library/Application Support/com.bohemiancoding.sketch3`, size_bytes: 1.4 * GB, remnant_type: 'Application Support' },
-      { app_name: 'Zoom', path: `${HOME}/Library/Caches/us.zoom.xos`, size_bytes: 620 * MB, remnant_type: 'Caches' },
-      { app_name: 'Parallels', path: `${HOME}/Library/Preferences/com.parallels.desktop.plist`, size_bytes: 4 * MB, remnant_type: 'Preferences' },
-    ];
     case 'get_app_sizes': { const ap = apps.find((x) => x.name === a.appName); return { app_name: a.appName, data_size_bytes: ap?.data_size_bytes ?? 0, cache_size_bytes: ap?.cache_size_bytes ?? 0 }; }
     case 'trash_app': { apps = apps.filter((x) => x.path !== a.path); return null; }
 
-    case 'scan_packages': case 'scan_package_manager': {
+    case 'scan_packages': {
       await wait(500);
       const ms = pkgs.map((m) => ({ ...m, total_cache_size: sum(m.cache_paths.map((c) => c.size_bytes)) }));
-      if (cmd === 'scan_package_manager') return ms.find((m) => m.manager === a.manager);
       return { managers: ms, total_cache_size: sum(ms.map((m) => m.total_cache_size)), scan_duration_ms: 410 };
     }
-    case 'get_installed_package_managers': return pkgs.map((m) => m.manager);
-    case 'clean_package_cache': { const sz = pkgs.flatMap((m) => m.cache_paths).find((c) => c.path === a.path)?.size_bytes ?? 0; if (!a.dryRun) { removeFromAll(a.path); freedTotal += sz; } return { path: a.path, bytes_freed: sz, success: true, message: a.dryRun ? 'Dry run' : 'Moved to Trash' }; }
 
     case 'scan_system': {
       await wait(500);
@@ -283,44 +260,26 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
     }
     case 'clean_system_category': {
       const c = sysCats.find((x) => x.category === a.category); const b = sum((c?.paths ?? []).map((p) => p.size_bytes)); const ps = (c?.paths ?? []).map((p) => p.path);
-      if (!a.dryRun && c) { c.paths = []; freedTotal += b; }
+      if (c) { c.paths = []; freedTotal += b; }
       return cleanRes(ps, b);
     }
 
-    case 'scan_devtools': case 'scan_devtool': {
+    case 'scan_devtools': {
       await wait(500);
       const ts = devtools.map((t) => ({ ...t, total_size: sum(t.cache_paths.map((p: any) => p.size_bytes)) }));
-      if (cmd === 'scan_devtool') return ts.find((t) => t.tool === a.tool);
       return { tools: ts, total_size: sum(ts.map((t) => t.total_size)), scan_duration_ms: 380 };
     }
-    case 'clean_devtool_cache': case 'clean_ai_model_path': {
-      const all = [...devtools.flatMap((t) => t.cache_paths), ...aiTools.flatMap((t) => t.models)];
-      const sz = all.find((c: any) => c.path === a.path)?.size_bytes ?? 0;
-      if (!a.dryRun) { removeFromAll(a.path); freedTotal += sz; }
-      return cleanRes([a.path], sz);
-    }
-    case 'scan_ai_models': case 'scan_ai_tool': {
+    case 'scan_ai_models': {
       await wait(500);
       const ts = aiTools.map((t) => ({ ...t, total_size: sum(t.models.map((p: any) => p.size_bytes)) }));
-      if (cmd === 'scan_ai_tool') return ts.find((t) => t.tool === a.tool);
       return { tools: ts, total_size: sum(ts.map((t) => t.total_size)), scan_duration_ms: 90 };
     }
 
-    case 'list_recipes': return recipes;
-    case 'estimate_recipe': case 'run_recipe_cmd': {
-      const r = recipes.find((x) => x.id === a.id)!; await wait(cmd === 'run_recipe_cmd' ? 1200 : 300);
-      const per = Math.round((14 + (r.id.length % 7) * 3) * GB / r.steps.length);
-      const steps = r.steps.map((s) => ({ description: s.description, result: cleanRes([], per), success: true }));
-      if (cmd === 'run_recipe_cmd' && !a.dryRun) freedTotal += per * steps.length;
-      return { recipe_id: r.id, steps_completed: steps.length, total_steps: steps.length, total_result: cleanRes([], per * steps.length), step_results: steps };
-    }
-
     case 'get_schedule_status_cmd': return { ...schedule };
-    case 'enable_schedule_cmd': schedule = { ...schedule, enabled: true, cron: a.cron, tasks: a.tasks, plist_exists: true, is_loaded: true, next_run: new Date(Date.now() + 3 * DAY * 1000).toISOString() }; return null;
-    case 'disable_schedule_cmd': schedule = { ...schedule, enabled: false, plist_exists: false, is_loaded: false, next_run: null }; return null;
+    case 'enable_schedule_cmd': schedule = { ...schedule, enabled: true, cron: a.cron, tasks: a.tasks, plist_exists: true, is_loaded: true }; return null;
+    case 'disable_schedule_cmd': schedule = { ...schedule, enabled: false, plist_exists: false, is_loaded: false }; return null;
     case 'run_schedule_now': { schedule.last_run = new Date().toISOString(); return { result: cleanRes([], 9 * GB), timestamp: schedule.last_run, tasks_run: ['dev', 'packages', 'system'] }; }
 
-    case 'list_projects': return clone(projects);
     case 'list_projects_tree': {
       const groups = ['work', 'personal'];
       const tree: any[] = groups.map((g) => ({ kind: 'Group', name: g, path: `${HOME}/projects/${g}`, last_modified: NOW - DAY, size_bytes: null, artifact_size: null, children: projects.filter((p: any) => p.group === g).map(strip) }));
@@ -344,7 +303,6 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
       return null;
     }
     case 'auto_commit_project': await wait(500); return 'chore: snapshot before archive';
-    case 'push_project': return null;
     case 'push_project_all': await wait(600); return [{ remote: 'origin', success: true, error: null }];
     case 'archive_projects': {
       const out: string[] = [];

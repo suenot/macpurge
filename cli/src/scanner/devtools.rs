@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{calculate_dir_size, calculate_dir_size_on_disk};
@@ -80,6 +80,12 @@ impl DevToolScanResult {
 /// Scanner for development tool caches
 pub struct DevToolScanner {
     home_dir: PathBuf,
+}
+
+impl Default for DevToolScanner {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DevToolScanner {
@@ -312,7 +318,7 @@ impl DevToolScanner {
     fn add_path_if_exists(
         &self,
         paths: &mut Vec<DevToolCachePath>,
-        path: &PathBuf,
+        path: &Path,
         description: &str,
         category: &str,
         safe_to_clean: bool,
@@ -327,7 +333,7 @@ impl DevToolScanner {
 
             if size > 0 {
                 paths.push(DevToolCachePath {
-                    path: path.clone(),
+                    path: path.to_path_buf(),
                     size_bytes: size,
                     description: description.to_string(),
                     category: category.to_string(),
@@ -338,25 +344,21 @@ impl DevToolScanner {
     }
 }
 
-/// Parse Docker size strings like "1.5GB", "100MB", "2.3kB" (public alias)
-pub fn parse_docker_size_pub(s: &str) -> u64 {
-    parse_docker_size(s)
-}
-
-/// Parse Docker size strings like "1.5GB", "100MB", "2.3kB"
-fn parse_docker_size(s: &str) -> u64 {
+/// Parse Docker size strings like "1.5GB", "100MB", "2.3kB". Docker prints
+/// decimal units (1 kB = 1000 B).
+pub(crate) fn parse_docker_size(s: &str) -> u64 {
     // Remove parenthesized percentage like "(50%)" at the end
     let s = s.split('(').next().unwrap_or(s).trim();
 
     let s_lower = s.to_lowercase();
     let (num_str, multiplier) = if s_lower.ends_with("tb") {
-        (&s[..s.len()-2], 1024u64 * 1024 * 1024 * 1024)
+        (&s[..s.len()-2], 1_000_000_000_000u64)
     } else if s_lower.ends_with("gb") {
-        (&s[..s.len()-2], 1024u64 * 1024 * 1024)
+        (&s[..s.len()-2], 1_000_000_000u64)
     } else if s_lower.ends_with("mb") {
-        (&s[..s.len()-2], 1024u64 * 1024)
+        (&s[..s.len()-2], 1_000_000u64)
     } else if s_lower.ends_with("kb") {
-        (&s[..s.len()-2], 1024u64)
+        (&s[..s.len()-2], 1_000u64)
     } else if s_lower.ends_with('b') {
         (&s[..s.len()-1], 1u64)
     } else {
@@ -379,15 +381,8 @@ mod tests {
     fn test_parse_docker_size() {
         assert_eq!(parse_docker_size("0B"), 0);
         assert_eq!(parse_docker_size("1024B"), 1024);
-        assert_eq!(parse_docker_size("1.5GB"), (1.5 * 1024.0 * 1024.0 * 1024.0) as u64);
-        assert_eq!(parse_docker_size("100MB"), 100 * 1024 * 1024);
-        assert_eq!(parse_docker_size("500MB (30%)"), 500 * 1024 * 1024);
-    }
-
-    #[test]
-    fn test_scanner_creation() {
-        let scanner = DevToolScanner::new();
-        let result = scanner.scan_all();
-        assert!(result.is_ok());
+        assert_eq!(parse_docker_size("1.5GB"), 1_500_000_000);
+        assert_eq!(parse_docker_size("100MB"), 100_000_000);
+        assert_eq!(parse_docker_size("500MB (30%)"), 500_000_000);
     }
 }

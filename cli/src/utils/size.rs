@@ -24,17 +24,6 @@ pub fn parse_size(s: &str) -> Option<u64> {
     num_part.trim().parse::<f64>().ok().map(|n| (n * unit as f64) as u64)
 }
 
-/// Format duration in seconds to human-readable string
-pub fn format_duration(seconds: u64) -> String {
-    if seconds < 60 {
-        format!("{}s", seconds)
-    } else if seconds < 3600 {
-        format!("{}m {}s", seconds / 60, seconds % 60)
-    } else {
-        format!("{}h {}m", seconds / 3600, (seconds % 3600) / 60)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

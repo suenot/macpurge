@@ -8,7 +8,7 @@
 //! original location and renamed into place, and the archive goes to the Trash
 //! only after that succeeded.
 
-use crate::cleaners::remove_path;
+use crate::clean::remove_path;
 use crate::scanner::{is_skippable_artifact, ProjectType};
 use crate::utils::validate_delete_target;
 use anyhow::{anyhow, bail, Context, Result};

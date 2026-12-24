@@ -1,27 +1,41 @@
+use anyhow::{bail, Result};
 use colored::Colorize;
+use macpurge::utils::format_size;
+use macpurge::{AppInfo, AppRemnant, CleanResult, DiskInfo, ScanResult, ScannedEntry};
 use std::io::{self, Write};
 
-use crate::cleaners::CleanResult;
-use crate::scanner::{DiskInfo, ScanResult, ScannedEntry};
+/// Horizontal line around a block of results
+fn rule() {
+    println!("{}", "━".repeat(78).bright_blue());
+}
+
+/// Print what was removed. Items that could not be removed make the command fail.
+pub fn report(result: &CleanResult, dry_run: bool) -> Result<()> {
+    println!(
+        "{} {} across {} item(s)",
+        if dry_run { "Would free" } else { "Freed" }.green().bold(),
+        result.bytes_freed_human().bold(),
+        result.items_removed
+    );
+    for error in &result.errors {
+        eprintln!("  {} {}", "!".red(), error);
+    }
+    if !result.errors.is_empty() {
+        bail!("{} item(s) could not be cleaned", result.errors.len());
+    }
+    Ok(())
+}
 
 /// Display scan results in an interactive terminal format
 pub fn display_scan_results(result: &ScanResult) {
     println!();
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
+    rule();
     println!(
         "  {} {}",
         "Scan Results for:".bold(),
         result.root_path.display().to_string().cyan()
     );
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
+    rule();
     println!();
 
     // Summary
@@ -56,7 +70,7 @@ pub fn display_scan_results(result: &ScanResult) {
 
         for (category, entries) in categories {
             let total_size: u64 = entries.iter().map(|e| e.size_bytes).sum();
-            let size_str = crate::utils::format_size(total_size);
+            let size_str = format_size(total_size);
             println!(
                 "    {:.<40} {:>6} items  {:>10}",
                 category.bright_white(),
@@ -77,21 +91,21 @@ pub fn display_scan_results(result: &ScanResult) {
     }
 
     println!();
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
+    rule();
+}
+
+/// Keep the end of a long path, which tells more than its beginning
+fn shorten_path(path: &str) -> String {
+    let length = path.chars().count();
+    if length <= 60 {
+        return path.to_string();
+    }
+    format!("...{}", path.chars().skip(length - 57).collect::<String>())
 }
 
 /// Print a single entry in formatted style
 fn print_entry(index: usize, entry: &ScannedEntry) {
-    let path = entry.path.display().to_string();
-    let truncated_path = if path.len() > 60 {
-        format!("...{}", &path[path.len() - 57..])
-    } else {
-        path
-    };
+    let truncated_path = shorten_path(&entry.path.display().to_string());
 
     println!(
         "    {:>2}. {} {}",
@@ -110,17 +124,9 @@ fn print_entry(index: usize, entry: &ScannedEntry) {
 /// Display disk information
 pub fn display_disk_info(disks: &[DiskInfo]) {
     println!();
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
+    rule();
     println!("  {}", "Disk Usage".bold());
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
+    rule();
     println!();
 
     for disk in disks {
@@ -149,11 +155,7 @@ pub fn display_disk_info(disks: &[DiskInfo]) {
         println!();
     }
 
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
+    rule();
 }
 
 /// Create a visual usage bar
@@ -179,76 +181,27 @@ fn create_usage_bar(percent: f64, width: usize) -> String {
     }
 }
 
-/// Display clean results
-pub fn display_clean_results(result: &CleanResult, dry_run: bool) {
-    println!();
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
-
-    if dry_run {
-        println!("  {} {}", "DRY RUN".yellow().bold(), "- No files were deleted".yellow());
-    } else {
-        println!("  {}", "Clean Results".bold());
-    }
-
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
-    println!();
-
-    let action = if dry_run { "Would remove" } else { "Removed" };
-
-    println!(
-        "  {} {} items",
-        format!("{}:", action).bold(),
-        result.items_removed.to_string().yellow()
-    );
-    println!(
-        "  {} {}",
-        "Space freed:".bold(),
-        result.bytes_freed_human().green().bold()
-    );
-
-    if !result.errors.is_empty() {
-        println!();
-        println!("  {} {}", "Errors:".red().bold(), result.errors.len());
-        for error in &result.errors {
-            println!("    {} {}", "!".red(), error.bright_black());
-        }
-    }
-
-    println!();
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
-}
-
 /// Prompt user for confirmation
 pub fn confirm(message: &str) -> bool {
     print!("{} {} ", message.yellow(), "[y/N]:".bright_black());
-    io::stdout().flush().unwrap();
+    let _ = io::stdout().flush();
 
     let mut input = String::new();
-    io::stdin().read_line(&mut input).unwrap();
+    if io::stdin().read_line(&mut input).is_err() {
+        return false;
+    }
 
     matches!(input.trim().to_lowercase().as_str(), "y" | "yes")
 }
 
 /// Display a warning message
 pub fn warn(message: &str) {
-    println!("{} {}", "WARNING:".yellow().bold(), message);
+    eprintln!("{} {}", "WARNING:".yellow().bold(), message);
 }
 
 /// Display an error message
 pub fn error(message: &str) {
-    println!("{} {}", "ERROR:".red().bold(), message);
+    eprintln!("{} {}", "ERROR:".red().bold(), message);
 }
 
 /// Display a success message
@@ -262,23 +215,15 @@ pub fn info(message: &str) {
 }
 
 /// Display application list
-pub fn display_apps(apps: &[crate::cleaners::AppInfo]) {
+pub fn display_apps(apps: &[AppInfo]) {
     println!();
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
+    rule();
     println!(
         "  {} ({} apps)",
         "Installed Applications".bold(),
         apps.len()
     );
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
+    rule();
     println!();
 
     for app in apps.iter().take(30) {
@@ -301,31 +246,19 @@ pub fn display_apps(apps: &[crate::cleaners::AppInfo]) {
     }
 
     println!();
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
+    rule();
 }
 
 /// Display application remnants
-pub fn display_remnants(remnants: &[crate::cleaners::AppRemnant]) {
+pub fn display_remnants(remnants: &[AppRemnant]) {
     println!();
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
+    rule();
     println!(
         "  {} ({} found)",
         "Application Remnants".bold(),
         remnants.len()
     );
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
+    rule();
     println!();
 
     if remnants.is_empty() {
@@ -335,7 +268,7 @@ pub fn display_remnants(remnants: &[crate::cleaners::AppRemnant]) {
         println!(
             "  {} {}",
             "Total recoverable space:".bold(),
-            crate::utils::format_size(total_size).green().bold()
+            format_size(total_size).green().bold()
         );
         println!();
 
@@ -359,11 +292,7 @@ pub fn display_remnants(remnants: &[crate::cleaners::AppRemnant]) {
     }
 
     println!();
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-            .bright_blue()
-    );
+    rule();
 }
 
 #[cfg(test)]
@@ -374,5 +303,14 @@ mod tests {
     fn test_create_usage_bar() {
         let bar = create_usage_bar(50.0, 10);
         assert!(!bar.is_empty());
+    }
+
+    #[test]
+    fn long_paths_are_cut_by_characters() {
+        let path = format!("/Users/me/{}", "папка/".repeat(20));
+        let short = shorten_path(&path);
+        assert_eq!(short.chars().count(), 60);
+        assert!(short.starts_with("..."));
+        assert_eq!(shorten_path("/tmp/a"), "/tmp/a");
     }
 }

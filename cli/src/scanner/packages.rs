@@ -114,6 +114,12 @@ pub struct PackageScanner {
     home_dir: PathBuf,
 }
 
+impl Default for PackageScanner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PackageScanner {
     pub fn new() -> Self {
         let home_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));

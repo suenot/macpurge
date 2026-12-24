@@ -195,31 +195,10 @@ pub fn get_all_disks() -> Result<Vec<DiskInfo>> {
     Ok(disks)
 }
 
-/// Get disk info for a specific path
-pub fn get_disk_for_path(path: &PathBuf) -> Result<Option<DiskInfo>> {
-    let disks = get_all_disks()?;
-
-    // Find the disk with the longest matching mount point
-    let mut best_match: Option<&DiskInfo> = None;
-    let mut best_len = 0;
-
-    for disk in &disks {
-        if path.starts_with(&disk.mount_point) {
-            let len = disk.mount_point.as_os_str().len();
-            if len > best_len {
-                best_len = len;
-                best_match = Some(disk);
-            }
-        }
-    }
-
-    Ok(best_match.cloned())
-}
-
 /// Get the main system disk (usually /)
 pub fn get_system_disk() -> Result<Option<DiskInfo>> {
     let disks = get_all_disks()?;
-    Ok(disks.into_iter().find(|d| d.mount_point == PathBuf::from("/")))
+    Ok(disks.into_iter().find(|d| d.mount_point == *"/"))
 }
 
 /// Get all user-accessible disks (excluding system volumes)
@@ -228,7 +207,7 @@ pub fn get_user_disks() -> Result<Vec<DiskInfo>> {
     Ok(disks
         .into_iter()
         .filter(|d| {
-            d.mount_point == PathBuf::from("/")
+            d.mount_point == *"/"
                 || d.mount_point.starts_with("/Volumes")
                 || d.mount_point.starts_with("/Users")
         })

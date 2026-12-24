@@ -4,8 +4,8 @@ import { useEffect, useState } from 'react';
 import { Monitor, Smartphone, Box, HardDrive, RefreshCw, Trash2, Loader2 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { motion } from 'framer-motion';
-import { scanDevtools, cleanDevtoolCache, isTauri } from '@/lib/tauri';
-import type { DevToolScanResult, DevToolInfo, DevToolCachePath } from '@/lib/types';
+import { scanDevtools, cleanPath, isTauri } from '@/lib/tauri';
+import type { DevToolScanResult } from '@/lib/types';
 import { formatBytes } from '@/lib/types';
 import { IS_DEMO } from '@/lib/bridge';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
@@ -73,7 +73,7 @@ export default function DevToolsPage() {
     setCleaning(true);
     for (const path of selected) {
       try {
-        await cleanDevtoolCache(path, false);
+        await cleanPath(path);
         setCleanedPaths(prev => new Set([...prev, path]));
       } catch (err) {
         console.error('Clean failed for', path, err);

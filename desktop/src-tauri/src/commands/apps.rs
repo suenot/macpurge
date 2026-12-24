@@ -1,6 +1,6 @@
 //! Application management commands
 
-use macpurge::{AppInfo, AppRemnant, ApplicationScanner};
+use macpurge::{AppInfo, ApplicationScanner};
 
 /// List installed applications.
 ///
@@ -12,39 +12,6 @@ pub async fn list_apps() -> Result<Vec<AppInfo>, String> {
     tokio::task::spawn_blocking(|| ApplicationScanner::list_apps().map_err(|e| e.to_string()))
         .await
         .map_err(|e| e.to_string())?
-}
-
-/// Find all files associated with an application
-#[tauri::command]
-pub async fn find_app_files(app_name: String) -> Result<AppFilesResult, String> {
-    tokio::task::spawn_blocking(move || {
-        let files = ApplicationScanner::find_app_files(&app_name).map_err(|e| e.to_string())?;
-
-        let mut total_size: u64 = 0;
-        let file_infos: Vec<AppFileInfo> = files
-            .iter()
-            .map(|p| {
-                let size = macpurge::get_size(p);
-                total_size += size;
-                AppFileInfo {
-                    path: p.display().to_string(),
-                    size,
-                    size_human: format_size(size),
-                    exists: p.exists(),
-                    is_dir: p.is_dir(),
-                }
-            })
-            .collect();
-
-        Ok(AppFilesResult {
-            app_name,
-            files: file_infos,
-            total_size,
-            total_size_human: format_size(total_size),
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
 /// Get data and cache sizes for a specific app (can be slow — call per-app)
@@ -64,14 +31,6 @@ pub async fn get_app_sizes(
     })
     .await
     .map_err(|e| e.to_string())?
-}
-
-/// Find remnants of uninstalled applications
-#[tauri::command]
-pub async fn find_remnants() -> Result<Vec<AppRemnant>, String> {
-    tokio::task::spawn_blocking(|| ApplicationScanner::find_remnants().map_err(|e| e.to_string()))
-        .await
-        .map_err(|e| e.to_string())?
 }
 
 /// Move an application bundle to the macOS Trash (reversible).
@@ -94,39 +53,6 @@ pub fn trash_app(path: String) -> Result<(), String> {
     }
 
     trash::delete(p).map_err(|e| format!("Failed to move to Trash: {}", e))
-}
-
-fn format_size(bytes: u64) -> String {
-    const KB: u64 = 1024;
-    const MB: u64 = KB * 1024;
-    const GB: u64 = MB * 1024;
-
-    if bytes >= GB {
-        format!("{:.2} GB", bytes as f64 / GB as f64)
-    } else if bytes >= MB {
-        format!("{:.2} MB", bytes as f64 / MB as f64)
-    } else if bytes >= KB {
-        format!("{:.2} KB", bytes as f64 / KB as f64)
-    } else {
-        format!("{} B", bytes)
-    }
-}
-
-#[derive(serde::Serialize)]
-pub struct AppFilesResult {
-    pub app_name: String,
-    pub files: Vec<AppFileInfo>,
-    pub total_size: u64,
-    pub total_size_human: String,
-}
-
-#[derive(serde::Serialize)]
-pub struct AppFileInfo {
-    pub path: String,
-    pub size: u64,
-    pub size_human: String,
-    pub exists: bool,
-    pub is_dir: bool,
 }
 
 #[derive(serde::Serialize)]

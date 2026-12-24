@@ -140,16 +140,6 @@ pub fn load(section: Section) -> Result<Vec<Item>> {
                     .collect(),
             )
         }
-        Section::Recipes => get_builtin_recipes()
-            .into_iter()
-            .map(|r| Item {
-                label: r.name,
-                detail: r.description,
-                tag: r.estimated_savings,
-                id: Some(r.id),
-                ..Default::default()
-            })
-            .collect(),
         Section::Schedule => {
             let s = get_schedule_status()?;
             let row = |k: &str, v: String| Item { label: k.into(), detail: v, ..Default::default() };
@@ -157,7 +147,6 @@ pub fn load(section: Section) -> Result<Vec<Item>> {
                 row("Status", if s.enabled { "enabled".into() } else { "disabled (press Enter to enable)".into() }),
                 row("Cron", s.cron),
                 row("Last run", s.last_run.unwrap_or_else(|| "never".into())),
-                row("Next run", s.next_run.unwrap_or_else(|| "-".into())),
                 row("LaunchAgent", s.plist_path),
             ]
         }
@@ -181,19 +170,9 @@ pub fn load(section: Section) -> Result<Vec<Item>> {
 }
 
 fn load_dev_artifacts() -> Result<Vec<Item>> {
-    let cfg = load_config()?;
-    let dirs = get_project_dirs(&cfg);
-    let scanner = DirectoryScanner::new(ScanOptions {
-        dev_mode: true,
-        include_hidden: cfg.scan.include_hidden,
-        max_depth: Some(cfg.scan.max_depth),
-        min_size: None,
-        show_progress: false,
-        excluded: get_excluded_dirs(&cfg),
-    });
     let mut items = Vec::new();
-    for d in dirs.iter().filter(|d| d.exists()) {
-        let r = scanner.scan(d)?;
+    for d in ops::project_dirs()? {
+        let r = ops::scan_dev(&d, &ops::DevFilter::default())?;
         items.extend(r.entries.into_iter().map(|e| Item {
             label: tilde(&e.path),
             detail: format!("{} files", e.file_count),
@@ -251,21 +230,6 @@ pub fn clean(paths: &[PathBuf], dry_run: bool) -> String {
         s.push_str(&format!(" · {} error(s): {}", r.errors.len(), e));
     }
     s
-}
-
-pub fn run_recipe_msg(id: &str, dry_run: bool) -> String {
-    let opts = CleanOptions { dry_run, force: true, verbose: false, use_trash: ops::use_trash(), ..Default::default() };
-    match run_recipe(id, &opts) {
-        Ok(r) => format!(
-            "{} {} of {} steps · {} {}",
-            if dry_run { "Dry run:" } else { "Ran" },
-            r.steps_completed,
-            r.total_steps,
-            if dry_run { "would free" } else { "freed" },
-            format_size(r.total_result.bytes_freed)
-        ),
-        Err(e) => format!("Recipe failed: {e}"),
-    }
 }
 
 pub fn toggle_schedule() -> String {

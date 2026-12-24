@@ -1,11 +1,9 @@
 use anyhow::Result;
-use colored::Colorize;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{CleanOptions, CleanResult};
 use crate::scanner::{calculate_dir_size, calculate_dir_size_on_disk};
 
 /// Information about an installed application
@@ -91,7 +89,7 @@ impl ApplicationScanner {
         }
 
         // Sort by size descending
-        apps.sort_by(|a, b| b.total_size_bytes.cmp(&a.total_size_bytes));
+        apps.sort_by_key(|a| std::cmp::Reverse(a.total_size_bytes));
         Ok(apps)
     }
 
@@ -347,7 +345,7 @@ impl ApplicationScanner {
             .collect();
 
         // Sort by size descending
-        remnants.sort_by(|a, b| b.total_size.cmp(&a.total_size));
+        remnants.sort_by_key(|r| std::cmp::Reverse(r.total_size));
         Ok(remnants)
     }
 
@@ -426,63 +424,6 @@ impl ApplicationScanner {
         }
 
         Ok(files)
-    }
-
-    /// Uninstall an application, deleting the exact list of paths previously
-    /// found and confirmed.
-    ///
-    /// The caller passes the list produced by [`find_app_files`] so we delete
-    /// precisely what was shown and confirmed — avoiding the TOCTOU window where
-    /// a second scan at delete time could pick up different (or newly created)
-    /// paths than the user approved.
-    pub fn uninstall_app(files: &[PathBuf], options: &CleanOptions) -> Result<CleanResult> {
-        let mut result = CleanResult::new();
-
-        if files.is_empty() {
-            result
-                .errors
-                .push("No files provided to uninstall".to_string());
-            return Ok(result);
-        }
-
-        for path in files {
-            let path = path.clone();
-            let size = if path.is_dir() {
-                calculate_dir_size(&path).0
-            } else {
-                fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
-            };
-
-            if options.verbose {
-                let size_str = crate::utils::format_size(size);
-                if options.dry_run {
-                    println!("{} {} ({})", "[DRY RUN]".yellow(), path.display(), size_str);
-                } else {
-                    println!("{} {} ({})", "Removing".red(), path.display(), size_str);
-                }
-            }
-
-            if !options.dry_run {
-                match super::remove_path(&path, false, options.use_trash) {
-                    Ok(_) => {
-                        result.items_removed += 1;
-                        result.bytes_freed += size;
-                        result.removed_paths.push(path);
-                    }
-                    Err(e) => {
-                        result
-                            .errors
-                            .push(format!("Failed to remove {}: {}", path.display(), e));
-                    }
-                }
-            } else {
-                result.items_removed += 1;
-                result.bytes_freed += size;
-                result.removed_paths.push(path);
-            }
-        }
-
-        Ok(result)
     }
 }
 
@@ -593,77 +534,9 @@ fn is_system_directory(name: &str) -> bool {
     system_dirs.iter().any(|d| name.eq_ignore_ascii_case(d))
 }
 
-/// Clean application remnants
-pub fn clean_app_remnants(app_name: &str, options: &CleanOptions) -> Result<CleanResult> {
-    let remnants = ApplicationScanner::find_remnants()?;
-    let mut result = CleanResult::new();
-
-    // Reject names too short/generic to match safely (GitLab #13). Without this
-    // a name like "go" would sweep up unrelated remnants.
-    if !is_safe_app_name(app_name) {
-        anyhow::bail!(
-            "Application name '{}' is too short or generic to clean remnants safely.",
-            app_name
-        );
-    }
-
-    for remnant in remnants {
-        // Use the same boundary-aware matcher as uninstall. A remnant's
-        // `app_name` is the directory/bundle-id name; match it as a unit rather
-        // than by loose substring containment.
-        if app_entry_matches(&remnant.app_name, app_name, None) {
-            for path in remnant.paths {
-                let size = if path.is_dir() {
-                    calculate_dir_size(&path).0
-                } else {
-                    fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
-                };
-
-                if options.verbose {
-                    let size_str = crate::utils::format_size(size);
-                    if options.dry_run {
-                        println!("{} {} ({})", "[DRY RUN]".yellow(), path.display(), size_str);
-                    } else {
-                        println!("{} {} ({})", "Removing".red(), path.display(), size_str);
-                    }
-                }
-
-                if !options.dry_run {
-                    match super::remove_path(&path, false, options.use_trash) {
-                        Ok(_) => {
-                            result.items_removed += 1;
-                            result.bytes_freed += size;
-                            result.removed_paths.push(path);
-                        }
-                        Err(e) => {
-                            result.errors.push(format!(
-                                "Failed to remove {}: {}",
-                                path.display(),
-                                e
-                            ));
-                        }
-                    }
-                } else {
-                    result.items_removed += 1;
-                    result.bytes_freed += size;
-                    result.removed_paths.push(path);
-                }
-            }
-        }
-    }
-
-    Ok(result)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_list_apps() {
-        let apps = ApplicationScanner::list_apps();
-        assert!(apps.is_ok());
-    }
 
     #[test]
     fn test_is_system_directory() {

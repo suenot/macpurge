@@ -54,11 +54,6 @@ yarn-error.log*
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 
-# Landing (if not a submodule)
-landing/node_modules/
-landing/.next/
-landing/out/
-
 # Misc
 *.tmp
 *.bak
@@ -67,4 +62,4 @@ landing/out/
 .playwright-mcp/
 .claude/
 
-src-tauri/resources/
+desktop/src-tauri/resources/

@@ -47,41 +47,16 @@ pub fn get_config() -> Result<ConfigResponse, String> {
         scan: ScanConfigResponse {
             max_depth: config.scan.max_depth,
             include_hidden: config.scan.include_hidden,
-            artifact_types: config.scan.artifact_types.clone(),
         },
         cleanup: CleanupConfigResponse {
             confirm_before_delete: config.cleanup.confirm_before_delete,
             use_trash: config.cleanup.use_trash,
-            log_deletions: config.cleanup.log_deletions,
             older_than_days: config.cleanup.older_than_days,
         },
         schedule_enabled: config.schedule.as_ref().map(|s| s.enabled).unwrap_or(false),
         archive_dir,
         onboarding_completed: config.onboarding_completed,
     })
-}
-
-/// Save configuration
-#[tauri::command]
-pub fn save_config(config: ConfigInput) -> Result<(), String> {
-    let mut current = macpurge::load_config().unwrap_or_default();
-
-    // Update project dirs
-    current.project_dirs = config
-        .project_dirs
-        .into_iter()
-        .map(PathBuf::from)
-        .collect();
-
-    // Update scan settings
-    current.scan.max_depth = config.scan.max_depth;
-    current.scan.include_hidden = config.scan.include_hidden;
-
-    // Update cleanup settings
-    current.cleanup.confirm_before_delete = config.cleanup.confirm_before_delete;
-    current.cleanup.use_trash = config.cleanup.use_trash;
-
-    macpurge::save_config(&current).map_err(|e| e.to_string())
 }
 
 /// Add a project directory
@@ -199,14 +174,12 @@ pub struct ProjectDir {
 pub struct ScanConfigResponse {
     pub max_depth: usize,
     pub include_hidden: bool,
-    pub artifact_types: Vec<String>,
 }
 
 #[derive(serde::Serialize)]
 pub struct CleanupConfigResponse {
     pub confirm_before_delete: bool,
     pub use_trash: bool,
-    pub log_deletions: bool,
     pub older_than_days: Option<u32>,
 }
 
@@ -233,23 +206,4 @@ pub fn clear_archive_dir() -> Result<ConfigResponse, String> {
     config.archive_dir = None;
     macpurge::save_config(&config).map_err(|e| e.to_string())?;
     get_config()
-}
-
-#[derive(serde::Deserialize)]
-pub struct ConfigInput {
-    pub project_dirs: Vec<String>,
-    pub scan: ScanConfigInput,
-    pub cleanup: CleanupConfigInput,
-}
-
-#[derive(serde::Deserialize)]
-pub struct ScanConfigInput {
-    pub max_depth: usize,
-    pub include_hidden: bool,
-}
-
-#[derive(serde::Deserialize)]
-pub struct CleanupConfigInput {
-    pub confirm_before_delete: bool,
-    pub use_trash: bool,
 }

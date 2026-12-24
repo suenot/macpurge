@@ -17,16 +17,6 @@ export interface DisksChangedPayload {
   reason: 'mounted' | 'unmounted' | 'space_update';
 }
 
-export interface FreeSpaceInfo {
-  available_bytes: number;
-  total_bytes: number;
-  available_gb: number;
-  total_gb: number;
-  available_human: string;
-  usage_percent: number;
-  is_low: boolean;
-}
-
 export interface ScannedEntry {
   path: string;
   file_type: string;
@@ -49,26 +39,6 @@ export interface CleanResult {
   bytes_freed: number;
   errors: string[];
   removed_paths: string[];
-}
-
-export interface CleanupEstimate {
-  total_bytes: number;
-  total_human: string;
-  item_count: number;
-  by_type: TypeEstimate[];
-}
-
-export interface TypeEstimate {
-  artifact_type: string;
-  bytes: number;
-  human: string;
-}
-
-export interface ArtifactType {
-  id: string;
-  name: string;
-  description: string;
-  icon: string;
 }
 
 export interface ProjectDir {
@@ -98,26 +68,12 @@ export interface FolderAccess {
 export interface ScanConfigResponse {
   max_depth: number;
   include_hidden: boolean;
-  artifact_types: string[];
 }
 
 export interface CleanupConfigResponse {
   confirm_before_delete: boolean;
   use_trash: boolean;
-  log_deletions: boolean;
   older_than_days: number | null;
-}
-
-export interface ConfigInput {
-  project_dirs: string[];
-  scan: {
-    max_depth: number;
-    include_hidden: boolean;
-  };
-  cleanup: {
-    confirm_before_delete: boolean;
-    use_trash: boolean;
-  };
 }
 
 export interface AppInfo {
@@ -129,28 +85,6 @@ export interface AppInfo {
   data_size_bytes: number;
   cache_size_bytes: number;
   total_size_bytes: number;
-}
-
-export interface AppRemnant {
-  app_name: string;
-  path: string;
-  size_bytes: number;
-  remnant_type: string;
-}
-
-export interface AppFileInfo {
-  path: string;
-  size: number;
-  size_human: string;
-  exists: boolean;
-  is_dir: boolean;
-}
-
-export interface AppFilesResult {
-  app_name: string;
-  files: AppFileInfo[];
-  total_size: number;
-  total_size_human: string;
 }
 
 // Utility function to format bytes
@@ -228,13 +162,6 @@ export interface PackageScanResult {
   scan_duration_ms: number;
 }
 
-export interface CleanCacheResult {
-  path: string;
-  bytes_freed: number;
-  success: boolean;
-  message: string;
-}
-
 // Cleanup event payloads
 export interface CleanStartedPayload {
   total_items: number;
@@ -245,7 +172,7 @@ export interface CleanProgressPayload {
   current_index: number;
   total_items: number;
   current_path: string;
-  status: 'deleting' | 'deleted' | 'error' | 'skipped';
+  status: 'deleting' | 'deleted' | 'error';
   bytes_freed: number;
   error: string | null;
 }
@@ -340,36 +267,6 @@ export interface AiModelScanResult {
   scan_duration_ms: number;
 }
 
-// ── Recipe types ──────────────────────────────
-
-export interface RecipeStep {
-  action: Record<string, unknown>;
-  description: string;
-}
-
-export interface Recipe {
-  id: string;
-  name: string;
-  description: string;
-  category: string;
-  steps: RecipeStep[];
-  estimated_savings: string;
-}
-
-export interface StepResult {
-  description: string;
-  result: CleanResult;
-  success: boolean;
-}
-
-export interface RecipeRunResult {
-  recipe_id: string;
-  steps_completed: number;
-  total_steps: number;
-  total_result: CleanResult;
-  step_results: StepResult[];
-}
-
 // ── Schedule types ────────────────────────────
 
 export interface ScheduleTasks {
@@ -389,7 +286,6 @@ export interface ScheduleStatus {
   is_loaded: boolean;
   tasks: ScheduleTasks;
   last_run: string | null;
-  next_run: string | null;
 }
 
 export interface ScheduleRunResult {

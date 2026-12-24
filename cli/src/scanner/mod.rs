@@ -1,3 +1,5 @@
+pub mod applications;
+pub mod system;
 pub mod disk;
 pub mod directory;
 pub mod file_types;
@@ -7,6 +9,8 @@ pub mod ai_models;
 pub mod projects;
 pub mod usage_tree;
 
+pub use applications::*;
+pub use system::*;
 pub use disk::*;
 pub use directory::*;
 pub use file_types::*;

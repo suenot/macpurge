@@ -51,17 +51,10 @@ impl Runtime {
             Cmd::OpenUsage(p) => self.show_usage(app, &p),
             Cmd::Clean { paths, dry_run } => {
                 let section = app.section;
-                app.status = if dry_run { "Estimating…".into() } else { "Moving to Trash…".into() };
+                app.status = if dry_run { "Estimating…".into() } else { "Cleaning…".into() };
                 self.spawn(move |tx| {
                     let status = loader::clean(&paths, dry_run);
                     let _ = tx.send(Msg::Done { status, reload: (!dry_run).then_some(section) });
-                });
-            }
-            Cmd::RunRecipe { id, dry_run } => {
-                app.status = "Running recipe…".into();
-                self.spawn(move |tx| {
-                    let status = loader::run_recipe_msg(&id, dry_run);
-                    let _ = tx.send(Msg::Done { status, reload: None });
                 });
             }
             Cmd::ToggleSchedule => self.spawn(|tx| {

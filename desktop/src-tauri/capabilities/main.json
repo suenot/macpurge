@@ -12,10 +12,6 @@
     "core:window:allow-minimize",
     "core:window:allow-maximize",
     "core:window:allow-unmaximize",
-    "core:window:allow-toggle-maximize",
-    "shell:allow-open",
-    "shell:allow-execute",
-    "notification:default",
-    "os:default"
+    "core:window:allow-toggle-maximize"
   ]
 }

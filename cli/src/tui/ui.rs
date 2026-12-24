@@ -208,12 +208,15 @@ fn popup(f: &mut Frame, title: &str, lines: Vec<Line<'static>>, w: u16, h: u16) 
 
 fn draw_confirm(f: &mut Frame, c: &Confirm) {
     let (title, body) = match c {
-        Confirm::Trash { paths, size } => (
-            "Move to Trash",
-            format!("{} item(s), {}.\nThey go to the Trash and can be restored.", paths.len(), format_size(*size)),
-        ),
+        Confirm::Clean { paths, size } => {
+            let (title, note) = if macpurge::ops::all_go_to_trash(paths) {
+                ("Move to Trash", "They go to the Trash and can be restored.")
+            } else {
+                ("Delete permanently", "They are deleted for good and cannot be restored.")
+            };
+            (title, format!("{} item(s), {}.\n{note}", paths.len(), format_size(*size)))
+        }
         Confirm::Archive { path } => ("Archive project", format!("{}\nZip it into the archive dir, then move the source to the Trash.", tilde(path))),
-        Confirm::Recipe { id } => ("Run recipe", format!("Run '{id}' now? Press Esc and use D for a dry run first.")),
     };
     let lines = vec![
         Line::from(""),
@@ -230,11 +233,11 @@ fn draw_help(f: &mut Frame) {
         Line::from(""),
         k("j k / ↑ ↓", "move"),
         k("Tab, h l", "switch sidebar / list"),
-        k("Enter", "open folder · toggle · run"),
+        k("Enter", "open folder · toggle"),
         k("Backspace", "go up (Disk Usage)"),
         k("Space", "select item"),
         k("a", "select all / none"),
-        k("d", "move selected to Trash (asks first)"),
+        k("d", "clean selected (asks first)"),
         k("D", "dry run, deletes nothing"),
         k("o", "reveal in Finder"),
         k("/", "filter (Esc clears)"),
