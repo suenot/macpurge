@@ -1,6 +1,6 @@
 //! `macpurge apps`: installed applications and what they leave behind.
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use clap::Subcommand;
 use macpurge::{get_size, ApplicationScanner};
 
@@ -12,12 +12,12 @@ pub enum AppsAction {
     /// List installed applications
     List,
 
-    /// Find remnants of uninstalled applications
+    /// List files that uninstalled applications seem to have left
     Remnants,
 
     /// Uninstall an application completely
     Uninstall {
-        /// Application name
+        /// Name, bundle ID or path of an installed application
         name: String,
 
         #[command(flatten)]
@@ -40,9 +40,6 @@ pub fn apps(action: AppsAction) -> Result<()> {
         AppsAction::Uninstall { name, flags } => {
             info(&format!("Finding files for {}...", name));
             let files = ApplicationScanner::find_app_files(&name)?;
-            if files.is_empty() {
-                bail!("No files found for application: {name}");
-            }
 
             // Delete the exact list found and confirmed here. Re-scanning after
             // the confirmation would open a TOCTOU window and could remove

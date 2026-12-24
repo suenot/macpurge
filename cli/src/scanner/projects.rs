@@ -11,6 +11,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::scanner::directory::calculate_dir_size;
 use crate::scanner::file_types::FileType;
+use crate::utils::secrets::{contains_secret, has_secret_name};
 
 /// Type of project detected by marker files
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -458,9 +459,18 @@ impl ProjectScanner {
     }
 
     /// Auto-commit all changes with a standard message.
-    /// Returns the commit hash on success.
+    /// Returns the commit hash on success. Refuses when one of the files looks
+    /// like a secret: a commit is hard to take back once it is pushed.
     pub fn auto_commit(project_path: &Path) -> anyhow::Result<String> {
         let path_str = project_path.to_string_lossy();
+
+        let secrets = changed_secrets(project_path)?;
+        if !secrets.is_empty() {
+            anyhow::bail!(
+                "Not committed, these files may hold secrets: {}. Add them to .gitignore or commit them yourself.",
+                secrets.join(", ")
+            );
+        }
 
         // git add -A
         let add_output = Command::new("git")
@@ -560,6 +570,31 @@ fn make_project_info(name: String, path: PathBuf, project_type: ProjectType, has
 
 // ── Helper functions ─────────────────────────────
 
+/// Files that a commit of all changes would add and that look like secrets.
+/// A file that git already tracks is judged by its content only.
+fn changed_secrets(repo: &Path) -> anyhow::Result<Vec<String>> {
+    let git = |args: &[&str]| -> anyhow::Result<String> {
+        let out = Command::new("git").arg("-C").arg(repo).args(args).output()?;
+        if !out.status.success() {
+            anyhow::bail!("git {} failed: {}", args[0], String::from_utf8_lossy(&out.stderr));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    };
+    let top = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?.trim_end_matches('\n'));
+    // Without renames every record is "XY path".
+    let status = git(&["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"])?;
+    Ok(status
+        .split('\0')
+        .filter_map(|record| Some((record.get(..2)?, record.get(3..)?)))
+        .filter(|(state, file)| {
+            let path = top.join(file);
+            let is_new = state.contains('?') || state.contains('A');
+            path.is_file() && ((is_new && has_secret_name(&path)) || contains_secret(&path))
+        })
+        .map(|(_, file)| file.to_string())
+        .collect())
+}
+
 /// Count commits in a git revision range (e.g., "origin/main..HEAD")
 fn git_rev_count(path_str: &str, range: &str) -> u32 {
     Command::new("git")
@@ -652,6 +687,39 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn auto_commit_refuses_files_with_secrets() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path();
+        let git = |args: &[&str]| {
+            let out = Command::new("git").arg("-C").arg(repo).args(args).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        fs::write(repo.join("main.rs"), "fn main() {}").unwrap();
+        fs::create_dir(repo.join("my app")).unwrap();
+        fs::write(repo.join("my app/.env"), "A=1").unwrap();
+
+        let error = ProjectScanner::auto_commit(repo).unwrap_err().to_string();
+        assert!(error.contains("my app/.env") && !error.contains("main.rs"), "{error}");
+        assert_eq!(git(&["status", "--porcelain"]), "?? main.rs\n?? \"my app/\"", "nothing is staged");
+
+        fs::write(repo.join(".gitignore"), ".env\n").unwrap();
+        ProjectScanner::auto_commit(repo).unwrap();
+        assert_eq!(git(&["ls-files"]), ".gitignore\nmain.rs");
+
+        // A token pasted into a file that git already tracks.
+        fs::write(repo.join("main.rs"), format!("let t = \"{}{}\";", "glpat-", "x1".repeat(12))).unwrap();
+        assert!(ProjectScanner::auto_commit(repo).unwrap_err().to_string().contains("main.rs"));
+        // A deleted file is no reason to stop.
+        fs::remove_file(repo.join("main.rs")).unwrap();
+        ProjectScanner::auto_commit(repo).unwrap();
+    }
 
     #[test]
     fn test_detect_node_project() {

@@ -55,6 +55,72 @@ const PROTECTED_ROOTS: &[&str] = &[
     "/Volumes",
 ];
 
+/// Trees that belong to macOS: nothing inside them may be deleted. `/System` also
+/// holds a second path to every user file (`/System/Volumes/Data`), which would
+/// otherwise bypass the checks below.
+const SYSTEM_TREES: &[&str] = &["/System", "/bin", "/sbin", "/usr", "/private/etc"];
+
+/// The part of `/usr` that belongs to the user: Homebrew on Intel, npm, others.
+const USER_TREE_IN_USR: &str = "/usr/local";
+
+/// Folders of the home directory that must stay, though single items in them may go.
+const PROTECTED_HOME_DIRS: &[&str] = &[
+    "Applications",
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Library",
+    "Library/Application Support",
+    "Library/Caches",
+    "Library/CloudStorage",
+    "Library/Containers",
+    "Library/Developer",
+    "Library/Group Containers",
+    "Library/LaunchAgents",
+    "Library/Logs",
+    "Library/Mobile Documents",
+    "Library/Photos",
+    "Library/Preferences",
+    "Movies",
+    "Music",
+    "Pictures",
+    "Public",
+    ".Trash",
+    ".config",
+    ".local",
+    ".local/share",
+];
+
+/// Folders of the home directory with keys and messages: nothing inside may go.
+const PROTECTED_HOME_TREES: &[&str] =
+    &[".ssh", ".gnupg", ".aws", ".kube", "Library/Keychains", "Library/Mail", "Library/Messages"];
+
+/// Whether `dir` holds installed software rather than projects: an application
+/// bundle, the Library of the user, or a system folder.
+pub fn is_application_area(dir: &Path) -> bool {
+    dir.extension().is_some_and(|e| e == "app")
+        || home_dir_checked().is_some_and(|home| dir == home.join("Library"))
+        || ["/System", "/Library", "/Applications", "/private", "/usr", "/opt"].iter().any(|d| dir == Path::new(d))
+}
+
+/// Why a real path under `home` may not be deleted, or `None` when it may.
+fn protected_in_home(canonical: &Path, home: &Path) -> Option<PathBuf> {
+    let real = |rel: &&str| {
+        let dir = home.join(rel);
+        dir.canonicalize().unwrap_or(dir)
+    };
+    PROTECTED_HOME_DIRS
+        .iter()
+        .map(real)
+        .find(|dir| dir.starts_with(canonical))
+        .or_else(|| {
+            PROTECTED_HOME_TREES
+                .iter()
+                .map(real)
+                .find(|dir| dir.starts_with(canonical) || canonical.starts_with(dir))
+        })
+}
+
 /// Validate that `path` is safe to delete. Returns the canonicalized path on
 /// success.
 ///
@@ -65,8 +131,11 @@ const PROTECTED_ROOTS: &[&str] = &[
 ///   so a symlink that points at a protected directory is caught.
 /// - Rejects the path if it **is** or **is an ancestor of** any protected root
 ///   (deleting it would destroy a protected location).
-/// - Rejects the user's home directory itself, but allows subdirectories of it
-///   (e.g. `~/Library/Caches/...`) so legitimate cache cleaners keep working.
+/// - Rejects everything inside the trees that belong to macOS.
+/// - Rejects the user's home directory, its standard folders (`~/Documents`,
+///   `~/Library`...) and everything in the folders with keys and messages
+///   (`~/.ssh`, `~/Library/Mail`...). Items inside the standard folders (e.g.
+///   `~/Library/Caches/...`) are allowed so legitimate cache cleaners keep working.
 /// - Rejects any filesystem/volume root (a path that is its own parent, or a
 ///   direct child of `/Volumes`).
 pub fn validate_delete_target(path: &Path) -> Result<PathBuf> {
@@ -110,12 +179,24 @@ pub fn validate_delete_target(path: &Path) -> Result<PathBuf> {
         }
     }
 
+    let in_usr_local = canonical.starts_with(USER_TREE_IN_USR) && canonical != Path::new(USER_TREE_IN_USR);
+    if !in_usr_local && SYSTEM_TREES.iter().any(|tree| canonical.starts_with(tree)) {
+        return Err(anyhow!("refusing to delete {}: it belongs to macOS", canonical.display()));
+    }
+
     // Build the full protected set: fixed roots plus the user's actual home.
     // The home directory is canonicalized so the comparison is apples-to-apples
     // (e.g. on macOS `/Users/x` is already canonical, but be defensive).
     let mut protected: Vec<PathBuf> = PROTECTED_ROOTS.iter().map(PathBuf::from).collect();
     if let Some(home) = dirs::home_dir() {
         let home = home.canonicalize().unwrap_or(home);
+        if let Some(dir) = protected_in_home(&canonical, &home) {
+            return Err(anyhow!(
+                "refusing to delete {}: {} is protected",
+                canonical.display(),
+                dir.display()
+            ));
+        }
         protected.push(home);
     }
 
@@ -192,6 +273,33 @@ mod tests {
                 validate_delete_target(&link).is_err(),
                 "a symlink resolving to the home directory must be rejected"
             );
+        }
+    }
+
+    #[test]
+    fn rejects_everything_that_belongs_to_macos() {
+        assert!(validate_delete_target(Path::new("/usr/bin")).is_err());
+        assert!(validate_delete_target(Path::new("/etc/hosts")).is_err());
+        assert!(validate_delete_target(Path::new("/System/Volumes/Data/Users")).is_err());
+    }
+
+    #[test]
+    fn protects_standard_folders_but_not_the_items_in_them() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let is_protected = |rel: &str| {
+            fs::create_dir_all(home.join(rel)).unwrap();
+            protected_in_home(&home.join(rel).canonicalize().unwrap(), &home).is_some()
+        };
+        for dir in ["Library", "Documents", "Desktop", "Library/Caches", ".config", ".ssh", ".ssh/keys", "Library/Mail/V10"] {
+            assert!(is_protected(dir), "{dir}");
+        }
+        for dir in ["Library/Caches/pip", "Documents/old", "Downloads/x", "projects", ".cache", ".Trash/x"] {
+            assert!(!is_protected(dir), "{dir}");
+        }
+        // The file system ignores case, so the check has to as well.
+        if home.join("library").exists() {
+            assert!(is_protected("library"));
         }
     }
 

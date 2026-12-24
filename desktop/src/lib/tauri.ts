@@ -113,8 +113,8 @@ export async function listApps(): Promise<AppInfo[]> {
   return invoke<AppInfo[]>('list_apps');
 }
 
-export async function getAppSizes(appName: string, bundleId: string | null): Promise<{ app_name: string; data_size_bytes: number; cache_size_bytes: number }> {
-  return invoke('get_app_sizes', { appName, bundleId });
+export async function getAppSizes(path: string): Promise<{ data_size_bytes: number; cache_size_bytes: number }> {
+  return invoke('get_app_sizes', { path });
 }
 
 export async function trashApp(path: string): Promise<void> {

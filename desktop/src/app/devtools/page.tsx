@@ -185,8 +185,15 @@ export default function DevToolsPage() {
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-2">
                               <span className="text-sm text-white truncate">{cache.description}</span>
-                              {cache.safe_to_clean && (
+                              {cache.safe_to_clean ? (
                                 <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 shrink-0">safe</span>
+                              ) : (
+                                <span
+                                  title="Not a cache: it may hold data that nothing can recreate"
+                                  className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 shrink-0"
+                                >
+                                  check first
+                                </span>
                               )}
                             </div>
                             <p className="text-[11px] text-slate-500 truncate mt-0.5">{cache.path}</p>

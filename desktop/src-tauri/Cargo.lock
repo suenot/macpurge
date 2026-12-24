@@ -2346,6 +2346,7 @@ dependencies = [
  "dirs 5.0.1",
  "hostname",
  "indicatif",
+ "plist",
  "ratatui",
  "serde",
  "serde_json",

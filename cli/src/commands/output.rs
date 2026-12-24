@@ -267,18 +267,16 @@ pub fn display_remnants(remnants: &[AppRemnant]) {
         let total_size: u64 = remnants.iter().map(|r| r.total_size).sum();
         println!(
             "  {} {}",
-            "Total recoverable space:".bold(),
+            "Total size:".bold(),
             format_size(total_size).green().bold()
         );
         println!();
 
         for remnant in remnants.iter().take(20) {
-            println!(
-                "  {:.<50} {:>10}  ({} files)",
-                remnant.app_name.yellow(),
-                remnant.size_human().green(),
-                remnant.paths.len().to_string().bright_black()
-            );
+            println!("  {:.<50} {:>10}", remnant.app_name.yellow(), remnant.size_human().green());
+            for path in &remnant.paths {
+                println!("    {}", path.display().to_string().bright_black());
+            }
         }
 
         if remnants.len() > 20 {
@@ -289,6 +287,8 @@ pub fn display_remnants(remnants: &[AppRemnant]) {
                 (remnants.len() - 20).to_string().yellow()
             );
         }
+        println!();
+        println!("  These are guesses by file name. Check a file before you delete it.");
     }
 
     println!();
