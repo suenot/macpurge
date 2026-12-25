@@ -38,8 +38,7 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     // Build tray icon with text only (transparent icon)
     let _tray = TrayIconBuilder::with_id("main-tray")
-        .icon(transparent_icon)
-        .icon_as_template(true)
+        .icon_templated(transparent_icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {

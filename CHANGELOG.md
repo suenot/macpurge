@@ -28,6 +28,8 @@ All notable changes to MacPurge (CLI and desktop app) are listed here. The forma
 - The Dashboard lists the largest artifacts first and shows a size only for what was scanned. "Review and Clean" opens the list of artifacts.
 - The desktop window runs under a content security policy.
 - A commit from MacPurge is refused when a new or changed file looks like it holds keys or passwords.
+- All dependencies are up to date, among them Tauri 2.13, Next.js 16, React 19 and the zip library.
+- Tests and lints run on every pull request and before every release, and releases use the locked dependency versions.
 
 ### Fixed
 - Folders that only share a name with build output (`build`, `bin`, `vendor`, `target`...) are no longer offered as dev artifacts, and neither are `node_modules` inside installed applications.

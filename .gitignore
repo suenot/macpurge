@@ -53,6 +53,7 @@ yarn-error.log*
 # Tauri
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
+desktop/next-env.d.ts
 
 # Misc
 *.tmp

@@ -10,7 +10,7 @@ Two components: **CLI** with a terminal UI (Rust) and **Desktop App** (Tauri 2 +
 macpurge/
   cli/                    # Rust crate: library + `macpurge` binary (CLI and TUI)
   desktop/
-    src/                  # Next.js 14 frontend (App Router)
+    src/                  # Next.js 16 frontend (App Router)
     src-tauri/            # Tauri 2 backend (Rust)
 ```
 
@@ -100,7 +100,7 @@ npm run tauri:dev    # Development
 npm run tauri:build  # Production build
 ```
 
-Built with Tauri 2, Next.js 14, Tailwind CSS, D3, Framer Motion and Lucide icons.
+Built with Tauri 2, Next.js 16, Tailwind CSS, D3, Framer Motion and Lucide icons.
 
 `desktop/scripts/build-demo.sh` builds the browser demo: the same UI with invented data instead of the Rust backend.
 
@@ -142,7 +142,7 @@ empty_trash = false
 
 ## Building
 
-Requires the stable Rust toolchain, Node.js 18+ and Xcode Command Line Tools.
+Requires the stable Rust toolchain, Node.js 20.9+ and Xcode Command Line Tools.
 
 ```bash
 cd cli && cargo build --release            # target/release/macpurge

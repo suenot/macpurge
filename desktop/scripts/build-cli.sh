@@ -5,10 +5,10 @@ set -e
 cd "$(dirname "$0")/.."
 T="${TAURI_ENV_TARGET_TRIPLE:-}"
 if [ -n "$T" ]; then
-  cargo build --release --manifest-path ../cli/Cargo.toml --target "$T"
+  cargo build --release --locked --manifest-path ../cli/Cargo.toml --target "$T"
   BIN="../cli/target/$T/release/macpurge"
 else
-  cargo build --release --manifest-path ../cli/Cargo.toml
+  cargo build --release --locked --manifest-path ../cli/Cargo.toml
   BIN="../cli/target/release/macpurge"
 fi
 mkdir -p src-tauri/resources
