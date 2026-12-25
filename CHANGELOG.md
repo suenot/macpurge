@@ -4,6 +4,8 @@ All notable changes to MacPurge (CLI and desktop app) are listed here. The forma
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
 ### Removed
 - Recipes, in the CLI, the terminal UI and the desktop app. The pages Dev Artifacts, Packages, System and Dev Tools and the schedule cover the same cleanups.
 - The `ask` and `analyze` commands and Markdown reports.
@@ -83,6 +85,7 @@ All notable changes to MacPurge (CLI and desktop app) are listed here. The forma
 - Global list of excluded folders.
 - Release builds for Apple silicon and Intel.
 
-[Unreleased]: https://github.com/suenot/macpurge/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/suenot/macpurge/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/suenot/macpurge/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/suenot/macpurge/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/suenot/macpurge/releases/tag/v0.1.0
