@@ -4,6 +4,9 @@ All notable changes to MacPurge (CLI and desktop app) are listed here. The forma
 
 ## [Unreleased]
 
+### Fixed
+- The README links to the website [macpurge.suenot.com](https://macpurge.suenot.com). Before, it pointed to a private repository, so visitors got a 404 (#39, thanks to @Ribeiro-MD).
+
 ## [0.2.0] - 2026-12-25
 
 ### Removed
