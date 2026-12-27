@@ -2,7 +2,7 @@
 
 Disk cleanup tool for macOS developers. Finds build artifacts, package caches, system caches, developer tool data and AI models, shows what they take and removes what you pick.
 
-Two components: **CLI** with a terminal UI (Rust) and **Desktop App** (Tauri 2 + Next.js). The landing page lives in [macpurge-landing](https://github.com/suenot/macpurge-landing).
+Two components: **CLI** with a terminal UI (Rust) and **Desktop App** (Tauri 2 + Next.js). The website is [macpurge.suenot.com](https://macpurge.suenot.com).
 
 ## Architecture
 
